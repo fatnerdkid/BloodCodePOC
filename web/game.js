@@ -53,7 +53,7 @@ async function send(op, unit, { x = 0, y = 0, target = -1, aura = 0 } = {}) {
   const striking = op === OP_STRIKE, ctx = { op, a: striking ? before.attacker : unit, t: striking ? before.defender : target };
   m = read();
   if (op === 0) view.add(m.units[unit], name(unit));
-  try { await report(ctx); } finally { busy = false; $('panel').classList.remove('wait'); pickNext(); render(); }
+  try { if (ctx.t >= 0) await view.focus(ctx.a, ctx.t); await report(ctx); await view.release(); } finally { busy = false; $('panel').classList.remove('wait'); pickNext(); render(); }
 }
 function begin(a, b) {
   k.gc_start(M, a, b, seed(), LOG); m = read(); started = true;

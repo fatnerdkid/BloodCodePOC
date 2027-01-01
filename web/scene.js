@@ -202,10 +202,23 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
+// Combat camera: glide in on the two units, then back to wherever the player had the view.
+let kept = null;
+const glide = (tgt, off) => { const t0 = ctl.target.clone(), o0 = cam.position.clone().sub(t0); return tween(.55, k => { const e = k * k * (3 - 2 * k); ctl.target.lerpVectors(t0, tgt, e); cam.position.copy(ctl.target).add(V().lerpVectors(o0, off, e)); }); };
+async function focus(i, t) {
+  const a = units.get(i), b = units.get(t); if (!a || !b || kept || SPEED === 2.5) return;
+  const off = cam.position.clone().sub(ctl.target), p = a.g.position, q = b.g.position, want = Math.max(13, p.distanceTo(q) * 1.15 + 9) * Math.max(1, 1.1 / cam.aspect);
+  if (off.length() < want) return;
+  kept = { t: ctl.target.clone(), o: off }; ctl.enabled = false;
+  const dir = off.clone().setY(0); if (dir.lengthSq() < .5) dir.set(0, 0, 1); dir.normalize().setY(.85).normalize();
+  await glide(p.clone().add(q).multiplyScalar(.5).setY(0), dir.multiplyScalar(want));
+}
+async function release() { if (!kept) return; const k = kept; await glide(k.t, k.o); kept = null; ctl.enabled = true; }
+
 /** Low, slow-turning view for the title screen. */
 function portrait() { const d = cam.aspect < 1 ? 34 : 25; ctl.target.set(0, 0, 1.5); cam.position.set(d * .42, d * .36, d * .8); ctl.update(); }
 
-return { cv, pick, overlay, play, home, portrait, screen, setObjectives, callout, wait,
+return { cv, pick, overlay, play, home, portrait, focus, release, screen, setObjectives, callout, wait,
   clear() { for (const v of units.values()) scene.remove(v.g); units.clear(); overlay(null); },
   add: addUnit, has: i => units.has(i),
   sync(list) { for (const u of list) { const v = units.get(u.i); if (!v) continue; if (u.hp <= 0) { scene.remove(v.g); units.delete(u.i); continue; } v.g.position.copy(pos(u)); if (v.hp !== u.hp) setHp(v, u.hp); paintUnit(v, u); } },
