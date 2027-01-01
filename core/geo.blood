@@ -1,0 +1,91 @@
+/// Fixed-point 2D geometry. 100 units = 1 inch; the board is 3600 x 3600.
+namespace clash.geo
+
+pub const BOARD: i64 = 3600
+pub const PILLAR: i32 = 0
+pub const BARRICADE: i32 = 1
+pub const CRATER: i32 = 2
+pub const ACID: i32 = 3
+pub const PIECES: i32 = 10
+
+/// A convex terrain polygon with `n` corners stored as x, y pairs.
+@derive(Copy)
+pub struct Piece {
+    pub kind: i32
+    pub n: u64
+    pub pts: [i32; 12]
+}
+
+priv fn quad(kind: i32, x: i32, y: i32, hw: i32, hh: i32, skew: i32) -> Piece {
+    Piece { kind, n: 4, pts: [x - hw + skew, y - hh, x + hw, y - hh + skew, x + hw - skew, y + hh, x - hw, y + hh - skew, 0, 0, 0, 0] }
+}
+
+priv fn hex(kind: i32, x: i32, y: i32, r: i32) -> Piece {
+    let h = r / 2
+    let v = r * 7 / 8
+    Piece { kind, n: 6, pts: [x - r, y, x - h, y - v, x + h, y - v, x + r, y, x + h, y + v, x - h, y + v] }
+}
+
+/// The preset board. Pieces come in pairs rotated 180 degrees, so neither side is favoured.
+pub fn piece(i: i32) -> Piece {
+    match i {
+        0 => quad(PILLAR, 1150, 1350, 110, 110, 30),
+        1 => quad(PILLAR, 2450, 2250, 110, 110, 30),
+        2 => quad(PILLAR, 600, 2300, 110, 110, 30),
+        3 => quad(PILLAR, 3000, 1300, 110, 110, 30),
+        4 => quad(BARRICADE, 1800, 1350, 260, 45, 0),
+        5 => quad(BARRICADE, 1800, 2250, 260, 45, 0),
+        6 => hex(CRATER, 650, 1300, 210),
+        7 => hex(CRATER, 2950, 2300, 210),
+        8 => hex(ACID, 2330, 1620, 180),
+        _ => hex(ACID, 1270, 1980, 180),
+    }
+}
+
+pub fn dist2(ax: i64, ay: i64, bx: i64, by: i64) -> i64 { (ax - bx) * (ax - bx) + (ay - by) * (ay - by) }
+
+priv fn cross(ax: i64, ay: i64, bx: i64, by: i64, cx: i64, cy: i64) -> i64 {
+    (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+/// Whether point `p` lies strictly closer than `r` to segment `a`-`b`. Exact: no square roots.
+pub fn near(px: i64, py: i64, ax: i64, ay: i64, bx: i64, by: i64, r: i64) -> bool {
+    let len2 = dist2(ax, ay, bx, by)
+    let dot = (px - ax) * (bx - ax) + (py - ay) * (by - ay)
+    if len2 == 0 || dot <= 0 { return dist2(px, py, ax, ay) < r * r }
+    if dot >= len2 { return dist2(px, py, bx, by) < r * r }
+    let c = cross(ax, ay, bx, by, px, py)
+    c * c < r * r * len2
+}
+
+pub fn inside(p: Piece, x: i64, y: i64) -> bool {
+    let pos = false
+    let neg = false
+    for i in 0..p.n {
+        let j = (i + 1) % p.n
+        let c = cross(p.pts[i * 2].to_i64(), p.pts[i * 2 + 1].to_i64(), p.pts[j * 2].to_i64(), p.pts[j * 2 + 1].to_i64(), x, y)
+        if c > 0 { pos = true }
+        if c < 0 { neg = true }
+    }
+    !(pos && neg)
+}
+
+/// Whether a disc of radius `r` swept from `a` to `b` overlaps the polygon.
+pub fn sweeps(p: Piece, ax: i64, ay: i64, bx: i64, by: i64, r: i64) -> bool {
+    if inside(p, ax, ay) || inside(p, bx, by) { return true }
+    for i in 0..p.n {
+        let j = (i + 1) % p.n
+        let cx = p.pts[i * 2].to_i64()
+        let cy = p.pts[i * 2 + 1].to_i64()
+        let dx = p.pts[j * 2].to_i64()
+        let dy = p.pts[j * 2 + 1].to_i64()
+        if near(ax, ay, cx, cy, dx, dy, r) || near(bx, by, cx, cy, dx, dy, r) { return true }
+        if near(cx, cy, ax, ay, bx, by, r) { return true }
+        let d1 = cross(ax, ay, bx, by, cx, cy)
+        let d2 = cross(ax, ay, bx, by, dx, dy)
+        let d3 = cross(cx, cy, dx, dy, ax, ay)
+        let d4 = cross(cx, cy, dx, dy, bx, by)
+        if ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)) { return true }
+    }
+    false
+}

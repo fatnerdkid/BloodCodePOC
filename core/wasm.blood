@@ -1,0 +1,56 @@
+/// The C ABI the browser (and later the room server) calls. Structs are plain i32 arrays to JS.
+namespace clash.wasm
+
+@export("gc_start")
+pub fn gc_start(mut m: clash.sim.Match, army0: i32, army1: i32, seed: u64, mut log: clash.sim.Log) {
+    m = clash.sim.start(army0, army1, seed, mut log)
+}
+
+@export("gc_apply")
+pub fn gc_apply(mut m: clash.sim.Match, op: i32, unit: i32, x: i32, y: i32, target: i32, aura: i32, seed: u64, mut log: clash.sim.Log) -> i32 {
+    clash.sim.apply(mut m, clash.sim.Cmd { op, unit, x, y, target, aura }, seed, mut log)
+}
+
+/// Farthest legal point towards (x, y), packed as x * 4096 + y.
+@export("gc_reach")
+pub fn gc_reach(m: clash.sim.Match, unit: i32, op: i32, x: i32, y: i32) -> i32 {
+    let p = clash.sim.reach(m, unit, op, x.to_i64(), y.to_i64())
+    (p.0 * 4096 + p.1).to_i32()
+}
+
+@export("gc_can_deploy")
+pub fn gc_can_deploy(m: clash.sim.Match, unit: i32, x: i32, y: i32) -> i32 {
+    if clash.sim.can_deploy(m, unit, x.to_i64(), y.to_i64()) { 1 } else { 0 }
+}
+
+/// Contact point of a charge packed like `gc_reach`, or -1 when the charge is illegal.
+@export("gc_charge")
+pub fn gc_charge(m: clash.sim.Match, unit: i32, target: i32) -> i32 {
+    match clash.sim.charge_point(m, unit, target) {
+        .Some(p) => (p.0 * 4096 + p.1).to_i32(),
+        .None => -1,
+    }
+}
+
+@export("gc_odds")
+pub fn gc_odds(m: clash.sim.Match, unit: i32, x: i32, y: i32, target: i32, mode: i32, aura: i32, mut out: clash.sim.Odds) {
+    out = clash.sim.odds(m, unit, x.to_i64(), y.to_i64(), target, mode > 0, mode == 1, aura == 1)
+}
+
+/// Whether moving to (x, y) touches terrain of this kind.
+@export("gc_touches")
+pub fn gc_touches(m: clash.sim.Match, unit: i32, x: i32, y: i32, kind: i32) -> i32 {
+    if clash.sim.touches(m, unit, x.to_i64(), y.to_i64(), kind) { 1 } else { 0 }
+}
+
+@export("gc_profile")
+pub fn gc_profile(kind: i32, mut out: clash.sim.Profile) { out = clash.sim.profile(kind) }
+
+/// Writes [kind, n, x0, y0, ...] for terrain piece `i`.
+@export("gc_terrain")
+pub fn gc_terrain(i: i32, mut out: [i32]) {
+    let p = clash.geo.piece(i)
+    out[0] = p.kind
+    out[1] = p.n.to_i32()
+    for k in 0..p.n * 2 { out[k + 2] = p.pts[k] }
+}

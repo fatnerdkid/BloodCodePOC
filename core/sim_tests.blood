@@ -1,0 +1,203 @@
+namespace clash.sim
+
+priv fn new_log() -> Log { Log { len: 0, data: [0; 1023] } }
+
+/// A match in play with every unit parked out of the way along its own edge.
+priv fn parked(army0: i32, army1: i32) -> Match {
+    let log = new_log()
+    let m = start(army0, army1, 1, mut log)
+    for i: u64 in 0..8 {
+        m.units[i].x = 300 + (i % 4).to_i32() * 900
+        m.units[i].y = if i < 4 { 3400 } else { 200 }
+        m.units[i].placed = 1
+    }
+    m.phase = PLAY
+    m.active = 0
+    m
+}
+
+priv fn has(log: Log, kind: i32, a: i32) -> bool {
+    let i: i32 = 0
+    while i < log.len {
+        let at = i.to_u64()
+        if log.data[at + 1] == kind && (a < 0 || log.data[at + 3] == a) { return true }
+        i += log.data[at]
+    }
+    false
+}
+
+test "natural 6 passes and natural 1 fails whatever the target" {
+    assert passes(6, 9) && !passes(1, 0) && passes(4, 4) && !passes(3, 4)
+}
+
+test "dice are fair" {
+    let d = Dice.new(7)
+    let n: [i32; 7] = [0; 7]
+    for _ in 0..6000 { n[d.d6().to_u64()] += 1 }
+    for f: u64 in 1..7 { assert n[f] > 850 && n[f] < 1150 }
+}
+
+test "pillars block sight, barricades give cover, open ground is clear" {
+    let m = parked(0, 1)
+    m.units[1].x = 1150
+    m.units[1].y = 1900
+    m.units[4].x = 1150
+    m.units[4].y = 900
+    assert sight(m, 1, 1150, 1900, 4) == SIGHT_BLOCKED
+    m.units[4].x = 1800
+    assert sight(m, 1, 1800, 1700, 4) == SIGHT_COVER
+    m.units[4].x = 1500
+    m.units[4].y = 1700
+    assert sight(m, 1, 1500, 2100, 4) == SIGHT_CLEAR
+    assert sight(m, 1, 1500, 3400, 4) == SIGHT_CLEAR
+    m.units[4].y = 600
+    assert sight(m, 1, 1500, 3400, 4) == SIGHT_FAR
+}
+
+test "moves stop at their allowance, at craters, pillars and bases" {
+    let m = parked(1, 0)
+    // Slashers are Fast: 7 inches on an advance, 14 on a rush.
+    m.units[1].x = 1700
+    m.units[1].y = 3300
+    assert can_move(m, 1, OP_ADVANCE, 1700, 2600, -1) && !can_move(m, 1, OP_ADVANCE, 1700, 2599, -1)
+    m.units[1].x = 2950
+    m.units[1].y = 2850
+    assert !can_move(m, 1, OP_RUSH, 2950, 1900, -1)
+    // Spitters are Strider, so the same crater does not slow them.
+    m.units[1].kind = 6
+    assert can_move(m, 1, OP_RUSH, 2950, 1900, -1)
+    m.units[1].x = 600
+    m.units[1].y = 2900
+    assert !can_move(m, 1, OP_RUSH, 600, 1900, -1)
+    let p = reach(m, 1, OP_RUSH, 600, 1900)
+    assert p.1 > 2560 && p.1 < 2600
+}
+
+test "a charge reaches contact, allows one strike-back, then separates" {
+    let m = parked(0, 1)
+    m.units[2].x = 1800
+    m.units[2].y = 2000
+    m.units[4].x = 1800
+    m.units[4].y = 1600
+    let log = new_log()
+    assert apply(mut m, Cmd { op: OP_CHARGE, unit: 2, target: 4 }, 3, mut log) == 0
+    assert m.phase == STRIKE && m.defender == 4 && has(log, L_RULE, R_ASSAULT)
+    assert apply(mut m, Cmd { op: OP_HOLD, unit: 1 }, 3, mut log) == E_PHASE
+    assert apply(mut m, Cmd { op: OP_STRIKE, unit: 4, target: 0 }, 4, mut log) == 0
+    assert m.phase == PLAY && m.units[4].fatigued == 1 && m.units[2].done == 1 && m.active == 1
+}
+
+test "Impact hits land before the melee, and fatigue needs 6s" {
+    let m = parked(1, 0)
+    m.units[3].x = 1800
+    m.units[3].y = 2000
+    m.units[5].x = 1800
+    m.units[5].y = 1600
+    let log = new_log()
+    let o = odds(m, 3, 1800, 2000, 5, true, true, false)
+    assert o.hit == 4 && o.save == 6
+    assert apply(mut m, Cmd { op: OP_CHARGE, unit: 3, target: 5 }, 3, mut log) == 0
+    assert has(log, L_RULE, R_IMPACT) && m.units[3].fatigued == 1
+    assert odds(m, 3, 1800, 2000, 5, true, false, false).hit == 6
+}
+
+test "Blast multiplies by models and ignores cover" {
+    let m = parked(0, 1)
+    m.units[5].x = 1800
+    m.units[5].y = 900
+    let o = odds(m, 3, 1800, 2000, 5, false, false, false)
+    assert o.sight == SIGHT_COVER && o.save == 8
+    // 2 shots x 4/6 x 3 x 5/6
+    assert o.milli == 3333
+}
+
+test "Shaken units may only rally, and rallying steadies them" {
+    let m = parked(0, 1)
+    m.units[1].shaken = 1
+    let log = new_log()
+    assert apply(mut m, Cmd { op: OP_HOLD, unit: 1 }, 1, mut log) == E_SHAKEN
+    assert apply(mut m, Cmd { op: OP_RALLY, unit: 0 }, 1, mut log) == E_SHAKEN
+    assert apply(mut m, Cmd { op: OP_RALLY, unit: 1 }, 1, mut log) == 0
+    assert m.units[1].shaken == 0 && m.units[1].done == 1
+}
+
+test "Tactical Aura works once a round within 6 inches" {
+    let m = parked(0, 1)
+    m.units[0].x = 1500
+    m.units[0].y = 2500
+    m.units[1].x = 1900
+    m.units[1].y = 2500
+    m.units[5].x = 1900
+    m.units[5].y = 1800
+    let log = new_log()
+    assert apply(mut m, Cmd { op: OP_HOLD, unit: 1, target: 5, aura: 1 }, 1, mut log) == 0
+    assert m.aura_used[0] == 1 && !aura_ready(m, 1, 1900, 2500)
+}
+
+test "objectives are sticky and a contested marker does not flip" {
+    let m = parked(0, 1)
+    let log = new_log()
+    m.units[1].x = 1800
+    m.units[1].y = 1900
+    score(mut m, mut log)
+    assert m.objectives[1] == 0
+    m.units[1].y = 3000
+    score(mut m, mut log)
+    assert m.objectives[1] == 0
+    m.units[5].x = 1800
+    m.units[5].y = 1700
+    m.units[1].y = 2050
+    score(mut m, mut log)
+    assert m.objectives[1] == 0
+    m.units[1].shaken = 1
+    score(mut m, mut log)
+    assert m.objectives[1] == 1
+}
+
+/// Structural rules every reachable match must satisfy.
+priv fn sound(m: Match) -> bool {
+    for i: i32 in 0..8 {
+        let u = m.units[i.to_u64()]
+        if !u.alive() || u.placed == 0 { continue }
+        let p = u.prof()
+        if u.hp > p.models * p.tough { return false }
+        if !clear_path(m, i, u.x.to_i64(), u.y.to_i64(), u.x.to_i64(), u.y.to_i64(), -1) { return false }
+    }
+    if m.phase == PLAY { return clash.turn.has_ready(turn_of(m), m.active) }
+    if m.phase == STRIKE { return m.units[m.defender.to_u64()].alive() && m.units[m.attacker.to_u64()].alive() }
+    true
+}
+
+/// Plays a whole match with arbitrary orders; true when it stays sound and ends.
+priv fn playout(mut t: std.Tape) -> bool {
+    let log = new_log()
+    let m = start(t.pick(2).to_i32(), t.pick(2).to_i32(), t.draw<u64>(), mut log)
+    for _ in 0..1500 {
+        if m.phase == OVER { return true }
+        let before = m
+        let seed = t.draw<u64>()
+        let c = Cmd { op: OP_STRIKE, unit: m.defender, target: t.pick(2).to_i32() - 1 }
+        if m.phase != STRIKE {
+            let u = m.active * 4 + t.pick(4).to_i32()
+            let op = if m.phase == DEPLOY { OP_DEPLOY } else { 1 + t.pick(5).to_i32() }
+            let x = t.pick(3601).to_i64()
+            let y = t.pick(3601).to_i64()
+            if op == OP_ADVANCE || op == OP_RUSH {
+                let p = reach(m, u, op, x, y)
+                x = p.0
+                y = p.1
+            }
+            let foe = (1 - m.active) * 4 + t.pick(4).to_i32()
+            let target = if op == OP_CHARGE || (op < OP_RUSH && op != OP_DEPLOY && t.pick(3) > 0) { foe } else { -1 }
+            c = Cmd { op, unit: u, x: x.to_i32(), y: y.to_i32(), target }
+        }
+        let code = apply(mut m, c, seed, mut log)
+        if code != 0 && m != before { return false }
+        if log.len >= 1000 || !sound(m) { return false }
+    }
+    false
+}
+
+test "any sequence of orders keeps the match sound and reaches an end" {
+    verify.property(seed: 36, trials: 60) { mut t => playout(mut t) }
+}

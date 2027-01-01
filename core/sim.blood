@@ -1,0 +1,700 @@
+/// The rules kernel: a deterministic `(Match, Cmd, seed) -> Match + Log` transition.
+namespace clash.sim
+
+pub const DEPLOY: i32 = 0
+pub const PLAY: i32 = 1
+pub const STRIKE: i32 = 2
+pub const OVER: i32 = 3
+
+pub const OP_DEPLOY: i32 = 0
+pub const OP_HOLD: i32 = 1
+pub const OP_ADVANCE: i32 = 2
+pub const OP_RUSH: i32 = 3
+pub const OP_CHARGE: i32 = 4
+pub const OP_RALLY: i32 = 5
+pub const OP_STRIKE: i32 = 6
+
+// Error codes returned by `apply`; 0 means the command was accepted.
+pub const E_PHASE: i32 = 1
+pub const E_UNIT: i32 = 2
+pub const E_SHAKEN: i32 = 3
+pub const E_MOVE: i32 = 4
+pub const E_TARGET: i32 = 5
+pub const E_AURA: i32 = 6
+
+// Log record kinds. A record is [len, kind, unit, a, b, dice...], where len counts every slot.
+pub const L_DICE: i32 = 1
+pub const L_MOVE: i32 = 2
+pub const L_WOUND: i32 = 3
+pub const L_DEAD: i32 = 4
+pub const L_SHAKEN: i32 = 5
+pub const L_RALLY: i32 = 6
+pub const L_ROUT: i32 = 7
+pub const L_OBJECTIVE: i32 = 8
+pub const L_ROUND: i32 = 9
+pub const L_OVER: i32 = 10
+pub const L_RULE: i32 = 11
+
+// Dice kinds (`a` of an L_DICE record).
+pub const D_HIT: i32 = 0
+pub const D_SAVE: i32 = 1
+pub const D_MORALE: i32 = 2
+pub const D_ACID: i32 = 3
+pub const D_FEARLESS: i32 = 4
+pub const D_ROLLOFF: i32 = 5
+
+// Special rules (`a` of an L_RULE record).
+pub const R_AURA: i32 = 0
+pub const R_ASSAULT: i32 = 1
+pub const R_BLAST: i32 = 2
+pub const R_FEARLESS: i32 = 3
+pub const R_SYNAPSE: i32 = 4
+pub const R_IMPACT: i32 = 5
+pub const R_FATIGUED: i32 = 6
+
+@repr(C) @derive(Copy, Eq)
+pub struct Unit {
+    pub kind: i32
+    pub x: i32
+    pub y: i32
+    pub hp: i32
+    pub placed: i32
+    pub done: i32
+    pub shaken: i32
+    pub fatigued: i32
+}
+
+/// Whole match state: only i32 fields, so JavaScript reads it as an Int32Array.
+@repr(C) @derive(Copy, Eq)
+pub struct Match {
+    pub phase: i32
+    pub round: i32
+    pub active: i32
+    pub finisher: i32
+    /// 0 or 1, 2 for a draw, -1 while playing.
+    pub winner: i32
+    pub attacker: i32
+    pub defender: i32
+    /// Wounds the charger has dealt in the melee awaiting a strike-back decision.
+    pub dealt: i32
+    pub from_x: i32
+    pub from_y: i32
+    pub aura_used: [i32; 2]
+    pub objectives: [i32; 3]
+    pub units: [Unit; 8]
+}
+
+@repr(C) @derive(Copy)
+pub struct Log {
+    pub len: i32
+    pub data: [i32; 1023]
+}
+
+@derive(Copy)
+pub struct Cmd {
+    pub op: i32
+    pub unit: i32
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub target: i32 = -1
+    pub aura: i32 = 0
+}
+
+@repr(C) @derive(Copy)
+pub struct Profile {
+    pub models: i32
+    pub tough: i32
+    pub quality: i32
+    pub defense: i32
+    pub radius: i32
+    /// Ranged weapon: range (0 = none), attacks per model, AP, Blast.
+    pub range: i32 = 0
+    pub shots: i32 = 0
+    pub shot_ap: i32 = 0
+    pub blast: i32 = 1
+    pub melee: i32
+    pub melee_ap: i32 = 0
+    pub advance: i32 = 600
+    pub rush: i32 = 1200
+    pub assault: i32 = 0
+    pub impact: i32 = 0
+    pub fearless: i32 = 0
+    pub strider: i32 = 0
+    pub tactical_aura: i32 = 0
+    pub synapse: i32 = 0
+}
+
+pub fn profile(kind: i32) -> Profile {
+    match kind {
+        0 => Profile { models: 1, tough: 3, quality: 3, defense: 3, radius: 100, range: 2400, shots: 2, shot_ap: 1, melee: 3, melee_ap: 2, tactical_aura: 1 },
+        1 => Profile { models: 5, tough: 1, quality: 3, defense: 3, radius: 157, range: 2400, shots: 1, shot_ap: 1, melee: 1 },
+        2 => Profile { models: 5, tough: 1, quality: 3, defense: 3, radius: 157, range: 1200, shots: 1, shot_ap: 1, melee: 2, assault: 1 },
+        3 => Profile { models: 1, tough: 6, quality: 3, defense: 2, radius: 140, range: 3000, shots: 2, shot_ap: 3, blast: 3, melee: 3, melee_ap: 2, fearless: 1 },
+        4 => Profile { models: 1, tough: 9, quality: 3, defense: 3, radius: 157, range: 1800, shots: 3, shot_ap: 1, melee: 6, melee_ap: 2, synapse: 1 },
+        5 => Profile { models: 10, tough: 1, quality: 5, defense: 5, radius: 180, melee: 2, advance: 700, rush: 1400 },
+        6 => Profile { models: 10, tough: 1, quality: 5, defense: 5, radius: 180, range: 1800, shots: 1, melee: 1, strider: 1 },
+        _ => Profile { models: 1, tough: 6, quality: 4, defense: 3, radius: 140, melee: 4, melee_ap: 3, impact: 3 },
+    }
+}
+
+pub fn side_of(u: i32) -> i32 { if u < 4 { 0 } else { 1 } }
+pub fn Unit.prof(u: Unit) -> Profile { profile(u.kind) }
+pub fn Unit.alive(u: Unit) -> bool { u.hp > 0 }
+pub fn Unit.models(u: Unit) -> i32 {
+    let t = u.prof().tough
+    (u.hp + t - 1) / t
+}
+pub fn Unit.at_half(u: Unit) -> bool { u.hp * 2 <= u.prof().models * u.prof().tough }
+priv fn Unit.r(u: Unit) -> i64 { u.prof().radius.to_i64() }
+
+pub fn objective_x(i: u64) -> i64 { 700 + i.to_i64() * 1100 }
+
+// ---- dice -------------------------------------------------------------------------------------
+
+pub struct Dice { priv state: u64 }
+
+pub fn Dice.new(seed: u64) -> Dice { Dice { state: seed } }
+
+/// One d6 from a SplitMix64 stream.
+@overflow(wrap)
+pub fn Dice.d6(mut d: Dice) -> i32 {
+    d.state += 0x9e3779b97f4a7c15
+    let z = d.state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z = z ^ (z >> 31)
+    ((z >> 32) % 6).to_i32() + 1
+}
+
+/// Natural 6 always succeeds and natural 1 always fails, whatever the modifiers.
+pub fn passes(face: i32, need: i32) -> bool { face == 6 || (face != 1 && face >= need) }
+
+// ---- log --------------------------------------------------------------------------------------
+
+priv fn Log.put(mut l: Log, v: i32) {
+    if l.len < 1023 {
+        l.data[l.len.to_u64()] = v
+        l.len += 1
+    }
+}
+
+priv fn Log.add(mut l: Log, kind: i32, unit: i32, a: i32, b: i32) {
+    l.put(5)
+    l.put(kind)
+    l.put(unit)
+    l.put(a)
+    l.put(b)
+}
+
+/// Rolls `n` dice into one record and returns how many pass `need`.
+priv fn roll(mut l: Log, mut d: Dice, unit: i32, kind: i32, n: i32, need: i32) -> i32 {
+    if n <= 0 { return 0 }
+    l.put(5 + n)
+    l.put(L_DICE)
+    l.put(unit)
+    l.put(kind)
+    l.put(need)
+    let ok: i32 = 0
+    for _ in 0..n {
+        let f = d.d6()
+        l.put(f)
+        if passes(f, need) { ok += 1 }
+    }
+    ok
+}
+
+// ---- setup ------------------------------------------------------------------------------------
+
+/// A fresh match. Army 0 is Iron Vanguard, army 1 is Xeno Swarm; mirrors are allowed.
+pub fn start(army0: i32, army1: i32, seed: u64, mut log: Log) -> Match {
+    let blank = Unit { kind: 0, x: 0, y: 0, hp: 0, placed: 0, done: 0, shaken: 0, fatigued: 0 }
+    let m = Match {
+        phase: DEPLOY, round: 1, active: 0, finisher: -1, winner: -1, attacker: -1, defender: -1, dealt: 0,
+        from_x: 0, from_y: 0, aura_used: [0, 0], objectives: [-1, -1, -1],
+        units: [blank, blank, blank, blank, blank, blank, blank, blank],
+    }
+    for i: i32 in 0..8 {
+        let army = if i < 4 { army0 } else { army1 }
+        let kind = army * 4 + i % 4
+        let p = profile(kind)
+        m.units[i.to_u64()] = Unit { kind, hp: p.models * p.tough, ..blank }
+    }
+    let d = Dice.new(seed)
+    let a: i32 = 0
+    let b: i32 = 0
+    while a == b {
+        a = d.d6()
+        b = d.d6()
+    }
+    log.len = 0
+    log.put(7)
+    log.put(L_DICE)
+    log.put(-1)
+    log.put(D_ROLLOFF)
+    log.put(0)
+    log.put(a)
+    log.put(b)
+    m.active = if a > b { 0 } else { 1 }
+    m
+}
+
+// ---- movement ---------------------------------------------------------------------------------
+
+/// Whether `u` swept from its position to (x, y) stays on the board and clear of pillars and bases.
+priv fn clear_path(m: Match, u: i32, ax: i64, ay: i64, x: i64, y: i64, ignore: i32) -> bool {
+    let r = m.units[u.to_u64()].r()
+    if x < r || y < r || x > clash.geo.BOARD - r || y > clash.geo.BOARD - r { return false }
+    for i in 0..clash.geo.PIECES {
+        let p = clash.geo.piece(i)
+        if p.kind == clash.geo.PILLAR && clash.geo.sweeps(p, ax, ay, x, y, r) { return false }
+    }
+    for i: i32 in 0..8 {
+        let o = m.units[i.to_u64()]
+        if i != u && i != ignore && o.alive() && o.placed == 1 {
+            if clash.geo.near(o.x.to_i64(), o.y.to_i64(), ax, ay, x, y, r + o.r()) { return false }
+        }
+    }
+    true
+}
+
+pub fn touches(m: Match, u: i32, x: i64, y: i64, kind: i32) -> bool {
+    let me = m.units[u.to_u64()]
+    for i in 0..clash.geo.PIECES {
+        let p = clash.geo.piece(i)
+        if p.kind == kind && clash.geo.sweeps(p, me.x.to_i64(), me.y.to_i64(), x, y, me.r()) { return true }
+    }
+    false
+}
+
+/// Farthest the unit may travel with this order, before difficult ground.
+pub fn allowance(k: i32, op: i32) -> i64 {
+    let p = profile(k)
+    if op == OP_ADVANCE { p.advance.to_i64() } else if op == OP_RUSH || op == OP_CHARGE { p.rush.to_i64() } else { 0 }
+}
+
+pub fn can_move(m: Match, u: i32, op: i32, x: i64, y: i64, ignore: i32) -> bool {
+    let me = m.units[u.to_u64()]
+    let d2 = clash.geo.dist2(me.x.to_i64(), me.y.to_i64(), x, y)
+    let max = allowance(me.kind, op)
+    if d2 > max * max { return false }
+    if d2 > 600 * 600 && me.prof().strider == 0 && touches(m, u, x, y, clash.geo.CRATER) { return false }
+    clear_path(m, u, me.x.to_i64(), me.y.to_i64(), x, y, ignore)
+}
+
+/// Whether (x, y) is a legal deployment spot: side 0 holds the bottom edge, side 1 the top.
+pub fn can_deploy(m: Match, u: i32, x: i64, y: i64) -> bool {
+    let r = m.units[u.to_u64()].r()
+    if side_of(u) == 0 && y - r < clash.geo.BOARD - 1200 { return false }
+    if side_of(u) == 1 && y + r > 1200 { return false }
+    clear_path(m, u, x, y, x, y, -1)
+}
+
+priv fn lerp(a: i64, b: i64, k: i64) -> i64 { a + (b - a) * k / 1024 }
+
+/// The farthest legal point along the straight line towards (tx, ty).
+pub fn reach(m: Match, u: i32, op: i32, tx: i64, ty: i64) -> (i64, i64) {
+    let me = m.units[u.to_u64()]
+    let sx = me.x.to_i64()
+    let sy = me.y.to_i64()
+    let lo: i64 = 0
+    let hi: i64 = 1025
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if can_move(m, u, op, lerp(sx, tx, mid), lerp(sy, ty, mid), -1) { lo = mid } else { hi = mid }
+    }
+    (lerp(sx, tx, lo), lerp(sy, ty, lo))
+}
+
+/// Where a charge ends: base contact on the straight line to the target, if the path is legal.
+pub fn charge_point(m: Match, u: i32, t: i32) -> Option<(i64, i64)> {
+    let me = m.units[u.to_u64()]
+    let foe = m.units[t.to_u64()]
+    let sx = me.x.to_i64()
+    let sy = me.y.to_i64()
+    let tx = foe.x.to_i64()
+    let ty = foe.y.to_i64()
+    let gap = me.r() + foe.r()
+    let lo: i64 = 0
+    let hi: i64 = 1024
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if clash.geo.dist2(lerp(sx, tx, mid), lerp(sy, ty, mid), tx, ty) >= gap * gap { lo = mid } else { hi = mid }
+    }
+    let x = lerp(sx, tx, lo)
+    let y = lerp(sy, ty, lo)
+    if can_move(m, u, OP_CHARGE, x, y, t) { .Some((x, y)) } else { .None }
+}
+
+// ---- shooting ---------------------------------------------------------------------------------
+
+pub const SIGHT_CLEAR: i32 = 0
+pub const SIGHT_COVER: i32 = 1
+pub const SIGHT_BLOCKED: i32 = 2
+pub const SIGHT_FAR: i32 = 3
+
+/// What `u` would see of `t` from (x, y), along the centre line between the two bases.
+pub fn sight(m: Match, u: i32, x: i64, y: i64, t: i32) -> i32 {
+    let me = m.units[u.to_u64()]
+    let foe = m.units[t.to_u64()]
+    let p = me.prof()
+    let fx = foe.x.to_i64()
+    let fy = foe.y.to_i64()
+    let max = p.range.to_i64() + me.r() + foe.r()
+    if p.range == 0 || clash.geo.dist2(x, y, fx, fy) > max * max { return SIGHT_FAR }
+    let cover = false
+    for i in 0..clash.geo.PIECES {
+        let q = clash.geo.piece(i)
+        if q.kind == clash.geo.PILLAR && clash.geo.sweeps(q, x, y, fx, fy, 1) { return SIGHT_BLOCKED }
+        if q.kind == clash.geo.BARRICADE || q.kind == clash.geo.CRATER {
+            // Shooting out of a piece you are standing in or against is free; being in one is not.
+            if clash.geo.inside(q, fx, fy) { cover = true }
+            if !clash.geo.sweeps(q, x, y, x, y, me.r() + 1) && clash.geo.sweeps(q, x, y, fx, fy, 1) { cover = true }
+        }
+    }
+    if cover { SIGHT_COVER } else { SIGHT_CLEAR }
+}
+
+/// Whether the unit may use the Tactical Aura this turn: once per round, near a steady Captain.
+pub fn aura_ready(m: Match, u: i32, x: i64, y: i64) -> bool {
+    let side = side_of(u)
+    if m.aura_used[side.to_u64()] == 1 { return false }
+    near_friend(m, u, x, y, { p: Profile => p.tactical_aura == 1 })
+}
+
+priv fn near_friend(m: Match, u: i32, x: i64, y: i64, has: Profile -> bool) -> bool {
+    let me = m.units[u.to_u64()]
+    for i: i32 in 0..8 {
+        let o = m.units[i.to_u64()]
+        if i != u && side_of(i) == side_of(u) && o.alive() && o.shaken == 0 && has(o.prof()) {
+            let max = 600 + me.r() + o.r()
+            if clash.geo.dist2(x, y, o.x.to_i64(), o.y.to_i64()) <= max * max { return true }
+        }
+    }
+    false
+}
+
+/// One volley or melee weapon: hit rolls, Blast, saves, wounds. Returns wounds suffered.
+priv fn strike(mut m: Match, mut log: Log, mut d: Dice, a: i32, t: i32, n: i32, need: i32, ap: i32, blast: i32, cover: bool) -> i32 {
+    if !m.units[t.to_u64()].alive() { return 0 }
+    let hits = roll(mut log, mut d, a, D_HIT, n, need)
+    if blast > 1 && hits > 0 {
+        log.add(L_RULE, a, R_BLAST, 0)
+        hits *= std.num.min(blast, m.units[t.to_u64()].models())
+    }
+    wound(mut m, mut log, mut d, t, hits, ap, cover && blast == 1)
+}
+
+priv fn wound(mut m: Match, mut log: Log, mut d: Dice, t: i32, hits: i32, ap: i32, cover: bool) -> i32 {
+    let need = m.units[t.to_u64()].prof().defense + ap - (if cover { 1 } else { 0 })
+    let saved = roll(mut log, mut d, t, D_SAVE, hits, need)
+    harm(mut m, mut log, t, hits - saved)
+}
+
+/// Removes up to `n` wounds and returns how many were actually suffered.
+priv fn harm(mut m: Match, mut log: Log, t: i32, n: i32) -> i32 {
+    let i = t.to_u64()
+    let took = std.num.min(n, m.units[i].hp)
+    if took <= 0 { return 0 }
+    m.units[i].hp -= took
+    log.add(L_WOUND, t, took, m.units[i].hp)
+    if m.units[i].hp == 0 { log.add(L_DEAD, t, 0, 0) }
+    took
+}
+
+/// Rolls morale; an already Shaken unit fails without rolling. Returns whether it held.
+priv fn morale(mut m: Match, mut log: Log, mut d: Dice, u: i32) -> bool {
+    let me = m.units[u.to_u64()]
+    if me.shaken == 1 { return false }
+    let need = me.prof().quality
+    if need > 3 && near_friend(m, u, me.x.to_i64(), me.y.to_i64(), { p: Profile => p.synapse == 1 }) {
+        need = 3
+        log.add(L_RULE, u, R_SYNAPSE, 0)
+    }
+    if roll(mut log, mut d, u, D_MORALE, 1, need) == 1 { return true }
+    if me.prof().fearless == 1 {
+        log.add(L_RULE, u, R_FEARLESS, 0)
+        if roll(mut log, mut d, u, D_FEARLESS, 1, 4) == 1 { return true }
+    }
+    m.units[u.to_u64()].shaken = 1
+    log.add(L_SHAKEN, u, 0, 0)
+    false
+}
+
+// ---- melee ------------------------------------------------------------------------------------
+
+/// Every melee weapon `a` has, against `t`. Returns wounds dealt and leaves `a` Fatigued.
+priv fn fight(mut m: Match, mut log: Log, mut d: Dice, a: i32, t: i32) -> i32 {
+    let me = m.units[a.to_u64()]
+    let p = me.prof()
+    // Shaken units fight as if Fatigued.
+    let tired = me.fatigued == 1 || me.shaken == 1
+    let need = if tired { 6 } else { p.quality }
+    if tired { log.add(L_RULE, a, R_FATIGUED, 0) }
+    let dealt = strike(mut m, mut log, mut d, a, t, me.models() * p.melee, need, p.melee_ap, 1, false)
+    if p.assault == 1 && m.units[t.to_u64()].alive() {
+        log.add(L_RULE, a, R_ASSAULT, 0)
+        dealt += strike(mut m, mut log, mut d, a, t, me.models() * p.shots, need, p.shot_ap, 1, false)
+    }
+    m.units[a.to_u64()].fatigued = 1
+    dealt
+}
+
+/// Closes a melee: the side that suffered more tests morale, then the charger steps back 1".
+priv fn end_melee(mut m: Match, mut log: Log, mut d: Dice, dealt: i32, taken: i32) {
+    let a = m.attacker
+    let t = m.defender
+    if dealt != taken {
+        let loser = if dealt > taken { t } else { a }
+        let was = m.units[loser.to_u64()]
+        if was.alive() && !morale(mut m, mut log, mut d, loser) && was.shaken == 1 && was.at_half() {
+            m.units[loser.to_u64()].hp = 0
+            log.add(L_ROUT, loser, 0, 0)
+        }
+    }
+    let me = m.units[a.to_u64()]
+    if me.alive() && m.units[t.to_u64()].alive() {
+        let x = me.x.to_i64()
+        let y = me.y.to_i64()
+        let fx = m.from_x.to_i64()
+        let fy = m.from_y.to_i64()
+        let k: i64 = 1024
+        while k > 0 && clash.geo.dist2(x, y, lerp(x, fx, k), lerp(y, fy, k)) > 100 * 100 { k -= 8 }
+        let bx = lerp(x, fx, k)
+        let by = lerp(y, fy, k)
+        if clear_path(m, a, bx, by, bx, by, -1) {
+            m.units[a.to_u64()].x = bx.to_i32()
+            m.units[a.to_u64()].y = by.to_i32()
+            log.add(L_MOVE, a, bx.to_i32(), by.to_i32())
+        }
+    }
+    m.attacker = -1
+    m.defender = -1
+    m.dealt = 0
+    m.phase = PLAY
+}
+
+// ---- turn flow --------------------------------------------------------------------------------
+
+pub fn turn_of(m: Match) -> clash.turn.Turn {
+    let alive: u32 = 0
+    let done: u32 = 0
+    for i: u32 in 0..8 {
+        let u = m.units[i.to_u64()]
+        if u.alive() { alive |= 1 << i }
+        if u.done == 1 { done |= 1 << i }
+    }
+    clash.turn.Turn { round: m.round, active: m.active, finisher: m.finisher, alive, done, over: false, round_ended: false }
+}
+
+priv fn finish(mut m: Match, mut log: Log, u: i32) {
+    m.units[u.to_u64()].done = 1
+    let t = clash.turn.next(turn_of(m))
+    if t.round_ended { score(mut m, mut log) }
+    m.active = t.active
+    m.finisher = t.finisher
+    if t.over {
+        m.phase = OVER
+        let a = held(m, 0)
+        let b = held(m, 1)
+        m.winner = if a > b { 0 } else if b > a { 1 } else { 2 }
+        log.add(L_OVER, -1, m.winner, 0)
+    } else if t.round_ended {
+        m.round = t.round
+        m.aura_used = [0, 0]
+        for i: u64 in 0..8 {
+            m.units[i].done = 0
+            m.units[i].fatigued = 0
+        }
+        log.add(L_ROUND, -1, m.round, m.active)
+    }
+}
+
+pub fn held(m: Match, side: i32) -> i32 {
+    let n: i32 = 0
+    for i: u64 in 0..3 {
+        if m.objectives[i] == side { n += 1 }
+    }
+    n
+}
+
+priv fn score(mut m: Match, mut log: Log) {
+    for o: u64 in 0..3 {
+        let here = [false, false]
+        for i: i32 in 0..8 {
+            let u = m.units[i.to_u64()]
+            let max = 300 + u.r()
+            if u.alive() && u.shaken == 0 && clash.geo.dist2(u.x.to_i64(), u.y.to_i64(), objective_x(o), 1800) <= max * max {
+                here[side_of(i).to_u64()] = true
+            }
+        }
+        if here[0] != here[1] {
+            let side: i32 = if here[0] { 0 } else { 1 }
+            if m.objectives[o] != side {
+                m.objectives[o] = side
+                log.add(L_OBJECTIVE, -1, o.to_i32(), side)
+            }
+        }
+    }
+}
+
+// ---- commands ---------------------------------------------------------------------------------
+
+priv fn enemy_ok(m: Match, u: i32, t: i32) -> bool {
+    t >= 0 && t < 8 && side_of(t) != side_of(u) && m.units[t.to_u64()].alive()
+}
+
+/// Applies one command. On any non-zero code the match is unchanged.
+pub fn apply(mut m: Match, c: Cmd, seed: u64, mut log: Log) -> i32 {
+    log.len = 0
+    if c.unit < 0 || c.unit > 7 { return E_UNIT }
+    let d = Dice.new(seed)
+    let i = c.unit.to_u64()
+    if c.op == OP_STRIKE {
+        if m.phase != STRIKE { return E_PHASE }
+        if c.unit != m.defender { return E_UNIT }
+        let a = m.attacker
+        let dealt = m.dealt
+        let taken = if c.target >= 0 { fight(mut m, mut log, mut d, c.unit, a) } else { 0 }
+        end_melee(mut m, mut log, mut d, dealt, taken)
+        finish(mut m, mut log, a)
+        return 0
+    }
+    let me = m.units[i]
+    if side_of(c.unit) != m.active || !me.alive() { return E_UNIT }
+    let x = c.x.to_i64()
+    let y = c.y.to_i64()
+    if x < 0 || y < 0 || x > clash.geo.BOARD || y > clash.geo.BOARD { return E_MOVE }
+    if c.op == OP_DEPLOY {
+        if m.phase != DEPLOY { return E_PHASE }
+        if me.placed == 1 { return E_UNIT }
+        if !can_deploy(m, c.unit, x, y) { return E_MOVE }
+        m.units[i].x = c.x
+        m.units[i].y = c.y
+        m.units[i].placed = 1
+        log.add(L_MOVE, c.unit, c.x, c.y)
+        m.active = 1 - m.active
+        let left = false
+        for u in m.units {
+            if u.placed == 0 { left = true }
+        }
+        if !left {
+            m.phase = PLAY
+            log.add(L_ROUND, -1, 1, m.active)
+        }
+        return 0
+    }
+    if m.phase != PLAY { return E_PHASE }
+    if me.done == 1 { return E_UNIT }
+    if (c.op == OP_RALLY) != (me.shaken == 1) { return E_SHAKEN }
+    if c.op < OP_HOLD || c.op > OP_RALLY { return E_PHASE }
+
+    // Validate everything before touching the match.
+    let dx = me.x.to_i64()
+    let dy = me.y.to_i64()
+    let cover = false
+    let shooting = c.target >= 0 && (c.op == OP_HOLD || c.op == OP_ADVANCE)
+    if c.op == OP_ADVANCE || c.op == OP_RUSH {
+        if !can_move(m, c.unit, c.op, x, y, -1) { return E_MOVE }
+        dx = x
+        dy = y
+    }
+    if c.op == OP_CHARGE {
+        if !enemy_ok(m, c.unit, c.target) { return E_TARGET }
+        let .Some(p) = charge_point(m, c.unit, c.target) else { return E_MOVE }
+        dx = p.0
+        dy = p.1
+    } else if shooting {
+        if !enemy_ok(m, c.unit, c.target) { return E_TARGET }
+        let s = sight(m, c.unit, dx, dy, c.target)
+        if s >= SIGHT_BLOCKED { return E_TARGET }
+        cover = s == SIGHT_COVER
+        if c.aura == 1 && !aura_ready(m, c.unit, dx, dy) { return E_AURA }
+    } else if c.target >= 0 {
+        return E_TARGET
+    }
+
+    let acid = touches(m, c.unit, dx, dy, clash.geo.ACID)
+    m.from_x = me.x
+    m.from_y = me.y
+    m.units[i].x = dx.to_i32()
+    m.units[i].y = dy.to_i32()
+    if dx != me.x.to_i64() || dy != me.y.to_i64() { log.add(L_MOVE, c.unit, dx.to_i32(), dy.to_i32()) }
+    if acid {
+        let safe = roll(mut log, mut d, c.unit, D_ACID, me.hp, 2)
+        harm(mut m, mut log, c.unit, me.hp - safe)
+    }
+    if c.op == OP_RALLY && m.units[i].alive() {
+        m.units[i].shaken = 0
+        log.add(L_RALLY, c.unit, 0, 0)
+    }
+    if shooting && m.units[i].alive() {
+        let p = me.prof()
+        let need = p.quality
+        if c.aura == 1 {
+            need -= 1
+            m.aura_used[side_of(c.unit).to_u64()] = 1
+            log.add(L_RULE, c.unit, R_AURA, 0)
+        }
+        let n = m.units[i].models() * p.shots
+        let hurt = strike(mut m, mut log, mut d, c.unit, c.target, n, need, p.shot_ap, p.blast, cover)
+        let foe = m.units[c.target.to_u64()]
+        if hurt > 0 && foe.alive() && foe.at_half() { morale(mut m, mut log, mut d, c.target) }
+    }
+    if c.op == OP_CHARGE && m.units[i].alive() {
+        m.attacker = c.unit
+        m.defender = c.target
+        let dealt: i32 = 0
+        if me.prof().impact > 0 && me.fatigued == 0 {
+            log.add(L_RULE, c.unit, R_IMPACT, 0)
+            dealt += wound(mut m, mut log, mut d, c.target, me.prof().impact, 0, false)
+        }
+        if m.units[c.target.to_u64()].alive() { dealt += fight(mut m, mut log, mut d, c.unit, c.target) }
+        if m.units[c.target.to_u64()].alive() {
+            m.dealt = dealt
+            m.phase = STRIKE
+            return 0
+        }
+        end_melee(mut m, mut log, mut d, dealt, 0)
+    }
+    finish(mut m, mut log, c.unit)
+    0
+}
+
+// ---- odds -------------------------------------------------------------------------------------
+
+@repr(C) @derive(Copy)
+pub struct Odds {
+    pub sight: i32
+    pub dice: i32
+    pub hit: i32
+    pub save: i32
+    /// Expected wounds in thousandths, capped at what the target has left.
+    pub milli: i32
+    pub aura: i32
+}
+
+priv fn chance(need: i32) -> i32 { std.num.clamp(7 - need, 1, 5) }
+
+/// Expected result of shooting (`melee` false) from (x, y), or of `u` striking `t` in melee.
+pub fn odds(m: Match, u: i32, x: i64, y: i64, t: i32, melee: bool, charging: bool, aura: bool) -> Odds {
+    let me = m.units[u.to_u64()]
+    let foe = m.units[t.to_u64()]
+    let p = me.prof()
+    let def = foe.prof().defense
+    let n = me.models()
+    if melee {
+        let tired = me.fatigued == 1 || me.shaken == 1
+        let hit = if tired { 6 } else { p.quality }
+        let e = n * p.melee * chance(hit) * (6 - chance(def + p.melee_ap)) * 1000 / 36
+        if p.assault == 1 { e += n * p.shots * chance(hit) * (6 - chance(def + p.shot_ap)) * 1000 / 36 }
+        if charging && !tired { e += p.impact * (6 - chance(def)) * 1000 / 6 }
+        let dice = n * p.melee + (if p.assault == 1 { n * p.shots } else { 0 })
+        return Odds { sight: 0, dice, hit, save: def + p.melee_ap, milli: std.num.min(e, foe.hp * 1000), aura: 0 }
+    }
+    let s = sight(m, u, x, y, t)
+    let hit = p.quality - (if aura { 1 } else { 0 })
+    let save = def + p.shot_ap - (if s == SIGHT_COVER && p.blast == 1 { 1 } else { 0 })
+    let mult = std.num.min(p.blast, foe.models())
+    let e = n * p.shots * mult * chance(hit) * (6 - chance(save)) * 1000 / 36
+    Odds { sight: s, dice: n * p.shots, hit, save, milli: std.num.min(e, foe.hp * 1000), aura: if aura_ready(m, u, x, y) { 1 } else { 0 } }
+}
