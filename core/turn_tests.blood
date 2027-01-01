@@ -10,14 +10,14 @@ impl verify.Model<Turn, Act> for TurnModel {
     fn init(m: Self, mut out: Vec<Turn>) {
         // Two units a side keeps the graph small while still covering uneven armies.
         for a: i32 in 0..2 {
-            out.push(Turn { round: 1, active: a, finisher: -1, alive: 0x33, done: 0, over: false, round_ended: false })
+            out.push(Turn { per: 4, round: 1, active: a, finisher: -1, alive: 0x33, done: 0, over: false, round_ended: false })
         }
     }
     fn actions(m: Self, s: Turn, mut out: Vec<Act>) {
         if s.over { return }
         for u: u32 in 0..8 {
             let bit: u32 = 1 << u
-            if (s.alive & bit & side_mask(s.active)) != 0 && (s.done & bit) == 0 {
+            if (s.alive & bit & side_mask(s.per, s.active)) != 0 && (s.done & bit) == 0 {
                 for k: u32 in 0..256 {
                     if (k & (s.alive ^ 0xff)) == 0 { out.push(Act { unit: u, kills: k }) }
                 }
@@ -51,7 +51,7 @@ test "the model check catches a planted deadlock" {
 
 test "first to finish opens the next round" {
     // Side 1 has one unit left, so it finishes first.
-    let t = Turn { round: 1, active: 1, finisher: -1, alive: 0x13, done: 0x10, over: false, round_ended: false }
+    let t = Turn { per: 4, round: 1, active: 1, finisher: -1, alive: 0x13, done: 0x10, over: false, round_ended: false }
     let a = next(t)
     assert a.active == 0 && a.finisher == 1
     let b = next(Turn { done: 0x11, ..a })

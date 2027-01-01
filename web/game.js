@@ -13,22 +13,27 @@ const k = (await WebAssembly.instantiate(bytes)).instance.exports;
 k.__wasm_call_ctors?.();
 const buf = n => { const p = k.blood_alloc(n * 4, 16) >>> 0; new Int32Array(k.memory.buffer, p, n).fill(0); return p; };
 const i32 = (p, n) => new Int32Array(k.memory.buffer, p, n);
-const M = buf(79), LOG = buf(1024), ODDS = buf(6), TMP = buf(19);
+const M = buf(146), LOG = buf(1024), ODDS = buf(6), TMP = buf(19);
 const seed = () => crypto.getRandomValues(new BigUint64Array(1))[0];
 const profiles = NAMES.map((_, i) => { k.gc_profile(i, TMP);
   const [models, tough, quality, defense, radius, range, shots, , , , , advance, rush] = i32(TMP, 19); return { models, tough, quality, defense, radius, range, shots, advance, rush }; });
-const terrain = Array.from({ length: 10 }, (_, i) => { k.gc_terrain(i, TMP, 14);
-  const a = i32(TMP, 14); return { kind: a[0], pts: Array.from({ length: a[1] }, (_, j) => [a[2 + j * 2], a[3 + j * 2]]) }; });
+// The three battle sizes, as the engine defines them: board side, marker spots and terrain.
+const SIZES = ['Skirmish', 'Battle', 'War'].map((label, size) => {
+  k.gc_board(size, TMP, 19); const [board, pieces, n, ...at] = i32(TMP, 19);
+  const terrain = Array.from({ length: pieces }, (_, i) => { k.gc_terrain(size, i, TMP, 14);
+    const a = i32(TMP, 14); return { kind: a[0], pts: Array.from({ length: a[1] }, (_, j) => [a[2 + j * 2], a[3 + j * 2]]) }; });
+  return { label, size, per: 4 + size * 2, board, marks: Array.from({ length: n }, (_, i) => ({ x: at[i * 2], y: at[i * 2 + 1] })), terrain };
+});
 function read() {
-  const a = i32(M, 79), units = [];
-  for (let i = 0; i < 8; i++) {
-    const [kind, x, y, hp, placed, done, shaken, fatigued] = a.subarray(15 + i * 8, 23 + i * 8);
+  const a = i32(M, 146), { size, per, board, marks } = SIZES[a[17]], units = [];
+  for (let i = 0; i < per * 2; i++) {
+    const [kind, x, y, hp, placed, done, shaken, fatigued] = a.subarray(18 + i * 8, 26 + i * 8);
     const p = profiles[kind];
-    units.push({ i, side: i >> 2, kind, x, y, hp, placed, done, shaken, fatigued, p, r: p.radius, models: Math.ceil(hp / p.tough) });
+    units.push({ i, side: i < per ? 0 : 1, kind, x, y, hp, placed, done, shaken, fatigued, p, r: p.radius, models: Math.ceil(hp / p.tough) });
   }
-  return { phase: a[0], round: a[1], active: a[2], winner: a[4], attacker: a[5], defender: a[6], obj: [...a.subarray(12, 15)], units };
+  return { size, board, phase: a[0], round: a[1], active: a[2], winner: a[4], attacker: a[5], defender: a[6], obj: [...a.subarray(12, 12 + marks.length)], units };
 }
-const unpack = v => v < 0 ? null : { x: v >> 12, y: v & 4095 };
+const unpack = v => v < 0 ? null : { x: v >> 13, y: v & 8191 };
 const reach = (u, op, x, y) => unpack(k.gc_reach(M, u, op, x, y));
 const route = (u, op, x, y, t = -1) => { if (!k.gc_route(M, u, op, x, y, t, TMP, 14)) return null; const a = i32(TMP, 7); return Array.from({ length: a[0] }, (_, i) => ({ x: a[1 + i * 2], y: a[2 + i * 2] })); };
 const odds = (u, at, t, mode, aura) => { k.gc_odds(M, u, at.x, at.y, t, mode, aura ? 1 : 0, ODDS);
@@ -38,17 +43,21 @@ const odds = (u, at, t, mode, aura) => { k.gc_odds(M, u, at.x, at.y, t, mode, au
 let m, sel = -1, ghost = null, lock = null, foe = -1, aura = true, started = false, busy = false;
 const $ = id => document.getElementById(id);
 await Promise.all([Minis.load(), document.fonts?.load('700 46px "Saira Condensed"').catch(() => {})]);
-const stage = $('stage'); let view, is3d = false;
-function useBoard(three) {
+const stage = $('stage'); let view, is3d = false, field = SIZES[0];
+function build(three) {
   view?.destroy(); is3d = three;
-  if (three) try { view = createScene(stage, terrain, SIDE, () => useBoard(false)); } catch (e) { console.warn('3D unavailable', e); stage.textContent = ''; is3d = false; }
-  if (!is3d) view = createFlat(stage, terrain, SIDE);
+  if (three) try { view = createScene(stage, field, SIDE, () => useBoard(false)); } catch (e) { console.warn('3D unavailable', e); stage.textContent = ''; is3d = false; }
+  if (!is3d) view = createFlat(stage, field, SIDE);
   $('mode').textContent = is3d ? '2D board' : '3D board'; $('reset').hidden = $('top').hidden = !is3d;
+}
+function useBoard(three) {
+  build(three);
   if (!m) return;
   for (const u of m.units) if (u.placed && u.hp > 0) view.add(u, name(u.i));
   if (started) { view.home(); if (!busy) render(); else view.sync(m.units); }
 }
-const name = u => NAMES[m.units[u].kind], who = s => SIDE_NAME[s];
+// Repeated units are numbered.
+const name = u => { const t = m.units[u], n = m.units.filter(o => o.i <= u && o.side === t.side && o.kind === t.kind).length; return NAMES[t.kind] + (n > 1 ? ' ' + n : ''); }, who = s => SIDE_NAME[s];
 const clear = () => { ghost = lock = null; foe = -1; aura = true; };
 // ---- play by message ----
 // net: { a, b, seed, log, side } while playing by code, else null.
@@ -70,7 +79,7 @@ async function load(text, side) {
     side = net.side;
   }
   // Replay on the kernel first, noting who gave each order.
-  k.gc_start(M, g.a, g.b, BigInt(g.seed), LOG); m = read(); const by = [];
+  k.gc_start(M, g.size, g.a, g.b, BigInt(g.seed), LOG); m = read(); const by = [];
   for (const [i, c] of g.log.entries()) {
     by.push(actor()); const u = c.op === OP_STRIKE ? m.defender : c.unit;
     if (k.gc_apply(M, c.op, u, c.x, c.y, c.target, c.aura, MatchCode.seedFor(g, g.log.slice(0, i + 1)), LOG)) { net = null; home(); return 'That code does not replay. Both players need the latest version of the game.'; }
@@ -80,7 +89,7 @@ async function load(text, side) {
   net = { ...g, side: side ?? (m.phase === OVER ? 1 - last : actor()) };
   // Show the opponent's latest orders with full animation; everything older is set up at once.
   let from = by.length; while (from > 0 && by[from - 1] !== net.side) from--;
-  k.gc_start(M, g.a, g.b, BigInt(g.seed), LOG); m = read();
+  k.gc_start(M, g.size, g.a, g.b, BigInt(g.seed), LOG); m = read();
   const step = i => { const c = g.log[i], before = m, u = c.op === OP_STRIKE ? m.defender : c.unit; k.gc_apply(M, c.op, u, c.x, c.y, c.target, c.aura, MatchCode.seedFor(g, g.log.slice(0, i + 1)), LOG); m = read(); return context(c.op, u, c.target, before); };
   open(); busy = true; document.body.classList.add('busy');
   for (let i = 0; i < from; i++) step(i);
@@ -121,18 +130,19 @@ async function show(ctx) {
   if (ctx.t >= 0) await view.focus(ctx.a, ctx.t); await report(ctx); await view.release();
 }
 function begin(a, b, message) {
-  net = message ? { a, b, seed: crypto.getRandomValues(new Uint32Array(1))[0], log: [], side: 0 } : null;
-  k.gc_start(M, a, b, net ? BigInt(net.seed) : seed(), LOG); m = read(); open(); save(); report({}); pickNext(); render();
+  const { size } = SIZES[+document.querySelector('[name=size]:checked').value];
+  net = message ? { size, a, b, seed: crypto.getRandomValues(new Uint32Array(1))[0], log: [], side: 0 } : null;
+  k.gc_start(M, size, a, b, net ? BigInt(net.seed) : seed(), LOG); m = read(); open(); save(); report({}); pickNext(); render();
 }
 function home() { document.body.classList.add('title'); pose(); menu(); }
 function open() {
-  started = true;
+  started = true; document.body.classList.toggle('big', m.size > 0); if (m.size !== field.size) { field = SIZES[m.size]; build(is3d); }
   view.clear(); view.orbit(false); view.home(); $('feed').textContent = ''; document.body.classList.remove('title');
 }
 // The title screen shows both armies drawn up for battle.
 function pose() {
-  k.gc_start(M, 0, 1, 1n, LOG); m = read(); const X = [1450, 1000, 1950, 2500, 1750, 1150, 2350, 2950], Y = [2350, 2500, 2480, 2500, 1100, 1250, 1180, 950];
-  view.clear(); m.units.forEach((u, i) => { u.x = X[i]; u.y = Y[i]; u.placed = 1; view.add(u, name(i)); }); view.zones(0, false); view.portrait(); view.orbit(true);
+  k.gc_start(M, field.size, 0, 1, 1n, LOG); m = read(); const { per, board } = field, off = (board - 3600) / 2; const X = [1450, 1000, 1950, 2500, 1750, 1150, 2350, 2950], Y = [2350, 2500, 2480, 2500, 1100, 1250, 1180, 950];
+  view.clear(); m.units.filter(u => u.i % per < 4).forEach((u, i) => { u.x = X[i] + off; u.y = Y[i] + off; u.placed = 1; view.add(u, name(u.i)); }); view.zones(0, false); view.portrait(); view.orbit(true);
 }
 
 // ---- dice feed ----
@@ -164,7 +174,7 @@ async function report(c) {
     else if (kind === 5) { say(`${name(u)} is Shaken.`, true, '#f7d774'); await P.call(u, 'SHAKEN', '#ffd95e'); }
     else if (kind === 6) { say(`${name(u)} rallies.`); await P.call(u, 'RALLIED', '#8dffb0'); }
     else if (kind === 7) { say(`${name(u)} routs.`, true, '#ff8d9c'); await P.call(u, 'ROUTED', '#ff6478'); await P.gone(u); }
-    else if (kind === 8) { say(`${who(y)} takes the ${['left', 'centre', 'right'][x]} marker.`, true, SIDE[y]); view.setObjectives(m.obj); await P.capture(x, y); }
+    else if (kind === 8) { say(`${who(y)} takes the ${['left', 'centre', 'right', 'upper right', 'lower left'][x]} marker.`, true, SIDE[y]); view.setObjectives(m.obj); await P.capture(x, y); }
     else if (kind === 9) { say(`Round ${x}. ${who(y)} goes first.`, true); banner(`Round ${x}`, `${who(y)} goes first`); }
     else if (kind === 10) { const t = x === 2 ? 'The match is a draw' : `${who(x)} wins the match`; say(t + '.', true); banner(x === 2 ? 'Draw' : 'Victory', t); }
     else if (kind === 11) { say(RULES[x]); P.call(u, RULES[x].split(':')[0].toUpperCase(), '#9fe8ff'); }
@@ -241,7 +251,7 @@ function ribbon() {
     const box = $('army' + s); box.textContent = '';
     for (const u of m.units.filter(u => u.side === s)) {
       const tags = u.hp <= 0 ? ['Destroyed'] : [m.phase === DEPLOY ? (u.placed ? 'Deployed' : 'Waiting') : u.done ? 'Activated' : 'Ready', u.shaken && 'Shaken', u.fatigued && 'Fatigued'].filter(Boolean);
-      const b = btn(NAMES[u.kind], () => choose(u.i)), sm = document.createElement('small'), bar = document.createElement('i'), max = u.p.tough * u.p.models;
+      const b = btn(name(u.i), () => choose(u.i)), sm = document.createElement('small'), bar = document.createElement('i'), max = u.p.tough * u.p.models;
       b.dataset.i = u.i; b.className = `chip${u.i === sel ? ' sel' : ''}${u.hp <= 0 ? ' dead' : u.done ? ' off' : ''}${u.shaken ? ' shk' : ''}`; b.style.setProperty('--c', SIDE[s]);
       b.title = `Quality ${u.p.quality}+, Defense ${u.p.defense}+`; bar.innerHTML = Array.from({ length: max }, (_, j) => `<u class="${j < u.hp ? 'on' : ''}"></u>`).join('');
       sm.textContent = `${u.hp}/${max} ${u.p.tough > 1 ? 'wounds' : 'models'} · ${tags.join(', ')}`; b.append(bar, sm); box.append(b);
@@ -273,7 +283,7 @@ function plan(p) {
   // A Rush only when it really gets closer; otherwise the unit keeps its chance to shoot.
   const r = { ...reach(sel, RUSH, p.x, p.y), op: RUSH }; return off(r) < off(a) - 30 ? r : a;
 }
-function deploySpot(p) { const u = m.units[sel], r = u.r, c = (v, a, b) => Math.max(a, Math.min(b, v)); return { x: c(p.x, r, 3600 - r), y: u.side ? c(p.y, r, 1200 - r) : c(p.y, 2400 + r, 3600 - r) }; }
+function deploySpot(p) { const u = m.units[sel], r = u.r, B = m.board, c = (v, a, b) => Math.max(a, Math.min(b, v)); return { x: c(p.x, r, B - r), y: u.side ? c(p.y, r, B / 3 - r) : c(p.y, B * 2 / 3 + r, B - r) }; }
 let down = null, queued = null;
 stage.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId }; });
 stage.addEventListener('pointermove', e => { if (e.pointerType !== 'touch' && !e.buttons) queued = e; });
@@ -306,6 +316,7 @@ $('reset').onclick = () => view.home(); $('top').onclick = () => view.home(.06);
 
 [['Iron Vanguard against Xeno Swarm', 0, 1], ['Xeno Swarm against Iron Vanguard', 1, 0], ['Vanguard civil war', 0, 0], ['Swarm against swarm', 1, 1]]
   .forEach(([t, a, b], i) => $('picks').append(btn(t, () => begin(a, b), i === 0)));
+for (const s of SIZES) { const l = document.createElement('label'), i = document.createElement('input'), t = document.createElement('span'); i.type = 'radio'; i.name = 'size'; i.value = s.size; i.checked = !s.size; t.innerHTML = `<b>${s.label}</b>${s.per} units each, ${s.board / 100}" board, ${s.marks.length} markers`; l.append(i, t); $('sizes').append(l); }
 function menu() {
   const r = $('msg'); r.textContent = ''; const s = saved();
   if (s) r.append(btn('Continue my match', () => load(s.code, s.side), true));

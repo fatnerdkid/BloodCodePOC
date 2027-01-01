@@ -1,8 +1,10 @@
 // The 3D battlefield: table, terrain, units, overlays and effects. It knows no rules; game.js tells
-// it what to show. Kernel coordinates (0..3600) map to world inches centred on the table.
+// it what to show. Kernel coordinates (0..board) map to world inches centred on the table.
 // onFail is called when the device draws nothing, so game.js can switch to the 2D board.
-function createScene(host, terrain, SIDE, onFail) {
-const T = THREE, V = (x, y, z) => new T.Vector3(x, y, z), wx = x => (x - 1800) / 100;
+function createScene(host, { terrain, board, marks }, SIDE, onFail) {
+// Table side in inches, half of it, and its scale against the smallest table.
+const S = board / 100, H = S / 2, F = S / 36;
+const T = THREE, V = (x, y, z) => new T.Vector3(x, y, z), wx = x => x / 100 - H;
 const pos = (p, y = 0) => V(wx(p.x), y, wx(p.y));
 const rnd = (a = 1, b = 0) => b + Math.random() * (a - b);
 const SPEED = location.hash.includes('fast') ? 12 : matchMedia('(prefers-reduced-motion:reduce)').matches ? 2.5 : 1;
@@ -13,16 +15,16 @@ let ratio = Math.min(devicePixelRatio || 1, 1.75),
 renderer.toneMapping = T.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.4;
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFShadowMap;
 host.append(renderer.domElement);
-const cv = renderer.domElement, scene = new T.Scene(), cam = new T.PerspectiveCamera(38, 1, .5, 300);
+const cv = renderer.domElement, scene = new T.Scene(), cam = new T.PerspectiveCamera(38, 1, .5, 500);
 scene.fog = new T.Fog(0x0d1018, 55, 130);
 
 // ---- light and sky ----
 { const c = document.createElement('canvas'); c.width = 4; c.height = 256; const g = c.getContext('2d'), l = g.createLinearGradient(0, 0, 0, 256);
   l.addColorStop(0, '#05070c'); l.addColorStop(.45, '#121a2a'); l.addColorStop(.62, '#4a2a24'); l.addColorStop(.7, '#1a1416'); l.addColorStop(1, '#07080b'); g.fillStyle = l; g.fillRect(0, 0, 4, 256);
-  const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace; const sky = new T.Mesh(new T.SphereGeometry(150, 24, 16), new T.MeshBasicMaterial({ map: t, side: T.BackSide, fog: false, depthWrite: false })); scene.add(sky);
+  const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace; const sky = new T.Mesh(new T.SphereGeometry(150 * F, 24, 16), new T.MeshBasicMaterial({ map: t, side: T.BackSide, fog: false, depthWrite: false })); scene.add(sky);
   const pm = new T.PMREMGenerator(renderer); scene.environment = pm.fromScene(new T.RoomEnvironment(), .04).texture; scene.environmentIntensity = .38; }
-const sun = new T.DirectionalLight(0xffd6a8, 3.6); sun.position.set(-16, 26, 12); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -.0006; sun.shadow.normalBias = .03;
-Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 24, bottom: -24, near: 1, far: 70 });
+const sun = new T.DirectionalLight(0xffd6a8, 3.6); sun.position.set(-16 * F, 26 * F, 12 * F); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -.0006; sun.shadow.normalBias = .03;
+Object.assign(sun.shadow.camera, { left: -26 * F, right: 26 * F, top: 24 * F, bottom: -24 * F, near: 1, far: 70 * F });
 const rim = new T.DirectionalLight(0x7aa2ff, 2); rim.position.set(14, 12, -20);
 scene.add(sun, rim, new T.HemisphereLight(0x8fb0e0, 0x2a211c, .75));
 
@@ -30,20 +32,20 @@ scene.add(sun, rim, new T.HemisphereLight(0x8fb0e0, 0x2a211c, .75));
 function texture(size, draw, color = true) { const c = document.createElement('canvas'); c.width = c.height = size; draw(c.getContext('2d'), size); const t = new T.CanvasTexture(c); if (color) t.colorSpace = T.SRGBColorSpace; t.anisotropy = 8; return t; }
 let s0 = 7; const sr = () => (s0 = (s0 * 16807) % 2147483647) / 2147483647;
 function ground(g, n, bump) {
-  const k = n / 36; g.fillStyle = bump ? '#888' : '#3b3c40'; g.fillRect(0, 0, n, n); s0 = 7;
+  const k = n / S; g.fillStyle = bump ? '#888' : '#3b3c40'; g.fillRect(0, 0, n, n); s0 = 7;
   // Broken flagstones, then dirt, scorch and cracks over them.
-  for (let y = 0; y < 36; y += 3) for (let x = -3; x < 36; x += 3) { const o = (y / 3 % 2) * 1.5, v = sr(), a = sr(); if (v < .2) continue; const l = bump ? 130 + a * 60 : 50 + a * 20; g.fillStyle = bump ? `rgb(${l},${l},${l})` : `rgb(${l + 5},${l + 3},${l})`; g.fillRect((x + o) * k + 2, y * k + 2, 3 * k - 4, 3 * k - 4); }
+  for (let y = 0; y < S; y += 3) for (let x = -3; x < S; x += 3) { const o = (y / 3 % 2) * 1.5, v = sr(), a = sr(); if (v < .2) continue; const l = bump ? 130 + a * 60 : 50 + a * 20; g.fillStyle = bump ? `rgb(${l},${l},${l})` : `rgb(${l + 5},${l + 3},${l})`; g.fillRect((x + o) * k + 2, y * k + 2, 3 * k - 4, 3 * k - 4); }
   for (let i = 0; i < 900; i++) { const x = sr() * n, y = sr() * n, r = (.2 + sr() * 2.4) * k, w = sr(), q = g.createRadialGradient(x, y, 0, x, y, r), c = bump ? (w < .5 ? '90,90,90' : '150,150,150') : w < .4 ? '24,22,24' : w < .8 ? '74,66,58' : '44,50,58'; q.addColorStop(0, `rgba(${c},.34)`); q.addColorStop(1, `rgba(${c},0)`); g.fillStyle = q; g.fillRect(x - r, y - r, r * 2, r * 2); }
   for (let i = 0; i < 70; i++) { let x = sr() * n, y = sr() * n, a = sr() * 6.3; g.strokeStyle = bump ? 'rgba(20,20,20,.9)' : 'rgba(10,9,11,.75)'; g.lineWidth = .5 + sr() * 2; g.beginPath(); g.moveTo(x, y); for (let j = 0; j < 9; j++) { a += sr() * 1.4 - .7; x += Math.cos(a) * k * .5; y += Math.sin(a) * k * .5; g.lineTo(x, y); } g.stroke(); }
   for (let i = 0; i < 9000; i++) { const l = sr() * 255 | 0; g.fillStyle = `rgba(${l},${l},${l},.07)`; g.fillRect(sr() * n, sr() * n, 2, 2); }
 }
-const floor = new T.Mesh(new T.PlaneGeometry(36, 36).rotateX(-Math.PI / 2), new T.MeshStandardMaterial({ map: texture(2048, g => ground(g, 2048)), bumpMap: texture(1024, g => ground(g, 1024, true), false), bumpScale: 2.2, roughness: .88, metalness: .05 }));
+const floor = new T.Mesh(new T.PlaneGeometry(S, S).rotateX(-Math.PI / 2), new T.MeshStandardMaterial({ map: texture(2048, g => ground(g, 2048)), bumpMap: texture(1024, g => ground(g, 1024, true), false), bumpScale: 2.2, roughness: .88, metalness: .05 }));
 floor.receiveShadow = true; scene.add(floor);
 const iron = new T.MeshStandardMaterial({ color: 0x24272e, roughness: .4, metalness: .85 }), brass = new T.MeshStandardMaterial({ color: 0xa9803a, roughness: .35, metalness: .9 });
-for (const [x, z, w, d] of [[0, 18.6, 38.4, 1.2], [0, -18.6, 38.4, 1.2], [18.6, 0, 1.2, 36], [-18.6, 0, 1.2, 36]]) { const m = new T.Mesh(new T.RoundedBoxGeometry(w, 1.5, d, 2, .15), iron); m.position.set(x, -.45, z); m.receiveShadow = m.castShadow = true; scene.add(m); }
-for (const x of [-18.6, 18.6]) for (const z of [-18.6, 18.6]) { const m = new T.Mesh(new T.CylinderGeometry(.75, .95, 1.1, 8), brass); m.position.set(x, .2, z); m.castShadow = true; scene.add(m); }
+for (const [x, z, w, d] of [[0, H + .6, S + 2.4, 1.2], [0, -H - .6, S + 2.4, 1.2], [H + .6, 0, 1.2, S], [-H - .6, 0, 1.2, S]]) { const m = new T.Mesh(new T.RoundedBoxGeometry(w, 1.5, d, 2, .15), iron); m.position.set(x, -.45, z); m.receiveShadow = m.castShadow = true; scene.add(m); }
+for (const x of [-H - .6, H + .6]) for (const z of [-H - .6, H + .6]) { const m = new T.Mesh(new T.CylinderGeometry(.75, .95, 1.1, 8), brass); m.position.set(x, .2, z); m.castShadow = true; scene.add(m); }
 const flat = (color, opacity) => new T.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: T.DoubleSide, blending: T.AdditiveBlending, fog: false });
-const zones = [0, 1].map(s => { const g = new T.Group(), z = s ? -12 : 12, fill = new T.Mesh(new T.PlaneGeometry(36, 12).rotateX(-Math.PI / 2), flat(SIDE[s], .1)), edge = new T.Mesh(new T.PlaneGeometry(36, .14).rotateX(-Math.PI / 2), flat(SIDE[s], .9)); edge.position.z = s ? 6 : -6; g.add(fill, edge); g.position.set(0, .03, z); scene.add(g); return g; });
+const zones = [0, 1].map(s => { const g = new T.Group(), z = s ? -S / 3 : S / 3, fill = new T.Mesh(new T.PlaneGeometry(S, S / 3).rotateX(-Math.PI / 2), flat(SIDE[s], .1)), edge = new T.Mesh(new T.PlaneGeometry(S, .14).rotateX(-Math.PI / 2), flat(SIDE[s], .9)); edge.position.z = s ? S / 6 : -S / 6; g.add(fill, edge); g.position.set(0, .03, z); scene.add(g); return g; });
 
 // ---- terrain ----
 const stone = new T.MeshStandardMaterial({ color: 0x8b8880, roughness: .9, flatShading: true }), dark = new T.MeshStandardMaterial({ color: 0x4a4744, roughness: .95, flatShading: true });
@@ -76,11 +78,11 @@ for (const t of terrain) {
   }
 }
 // Rubble off the play area's sight lines: small, flat and purely decorative.
-{ const inst = new T.InstancedMesh(new T.DodecahedronGeometry(.14, 0), dark, 260), o = new T.Object3D(); for (let i = 0; i < 260; i++) { o.position.set(sr() * 35.5 - 17.75, .03, sr() * 35.5 - 17.75); o.rotation.set(sr() * 6, sr() * 6, 0); o.scale.setScalar(.3 + sr() * 1.1); o.updateMatrix(); inst.setMatrixAt(i, o.matrix); } inst.receiveShadow = true; scene.add(inst); }
+{ const inst = new T.InstancedMesh(new T.DodecahedronGeometry(.14, 0), dark, 260), o = new T.Object3D(); for (let i = 0; i < 260; i++) { o.position.set((sr() - .5) * (S - .5), .03, (sr() - .5) * (S - .5)); o.rotation.set(sr() * 6, sr() * 6, 0); o.scale.setScalar(.3 + sr() * 1.1); o.updateMatrix(); inst.setMatrixAt(i, o.matrix); } inst.receiveShadow = true; scene.add(inst); }
 
 // ---- objectives ----
 const beamMat = c => new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, blending: T.AdditiveBlending, uniforms: { c: { value: new T.Color(c) }, k: { value: 1 } }, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform vec3 c;uniform float k;varying vec2 u;void main(){gl_FragColor=vec4(c*k,pow(clamp(1.-u.y,0.,1.),2.2)*.55);}' });
-const markers = [0, 1, 2].map(i => { const g = new T.Group(); g.position.set(-11 + i * 11, 0, 0); const base = new T.Mesh(new T.CylinderGeometry(.55, .7, .25, 6), iron); base.position.y = .12; base.castShadow = true;
+const markers = marks.map(at => { const g = new T.Group(); g.position.copy(pos(at)); const base = new T.Mesh(new T.CylinderGeometry(.55, .7, .25, 6), iron); base.position.y = .12; base.castShadow = true;
   const ringM = new T.Mesh(new T.RingGeometry(2.92, 3, 80).rotateX(-Math.PI / 2), flat(0xffffff, .75)), beam = new T.Mesh(new T.CylinderGeometry(.42, .42, 5, 20, 1, true), beamMat(0xffffff)), gem = new T.Mesh(new T.OctahedronGeometry(.42), new T.MeshStandardMaterial({ color: 0, emissive: 0xffffff, emissiveIntensity: 1.6 }));
   ringM.position.y = .05; beam.position.y = 2.6; gem.position.y = 1.5; g.add(base, ringM, beam, gem); scene.add(g); return { g, ringM, beam, gem, pulse: 0 }; });
 function setObjectives(o) { o.forEach((s, i) => { const c = s < 0 ? 0xdfe8f5 : SIDE[s], m = markers[i]; m.ringM.material.color.set(c); m.beam.material.uniforms.c.value.set(c); m.gem.material.emissive.set(c); }); }
@@ -89,7 +91,7 @@ function setObjectives(o) { o.forEach((s, i) => { const c = s < 0 ? 0xdfe8f5 : S
 function label(lines, size = 1) {
   const c = document.createElement('canvas'), g = c.getContext('2d'), f = (w, px) => `${w} ${px}px "Saira Condensed","Arial Narrow",sans-serif`; c.width = 512; c.height = 64 * lines.length; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
   lines.forEach(([t, col, px = 46], i) => { g.font = f(700, px); g.lineWidth = 9; g.strokeStyle = 'rgba(5,7,12,.9)'; g.strokeText(t, 256, 34 + i * 60); g.fillStyle = col; g.fillText(t, 256, 34 + i * 60); });
-  const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace; const s = new T.Sprite(new T.SpriteMaterial({ map: t, depthTest: false, transparent: true, fog: false, toneMapped: false })); s.scale.set(6 * size, .75 * lines.length * size, 1); s.renderOrder = 20; return s;
+  const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace; const s = new T.Sprite(new T.SpriteMaterial({ map: t, depthTest: false, transparent: true, fog: false, toneMapped: false })); size *= Math.sqrt(F); s.scale.set(6 * size, .75 * lines.length * size, 1); s.renderOrder = 20; return s;
 }
 function free(o) { o.parent?.remove(o); o.material?.map?.dispose(); o.material?.dispose?.(); }
 
@@ -102,7 +104,7 @@ const N = 700, pp = new Float32Array(N * 3), pc = new Float32Array(N * 3), pz = 
 const pgeo = new T.BufferGeometry(); pgeo.setAttribute('position', new T.BufferAttribute(pp, 3)); pgeo.setAttribute('color', new T.BufferAttribute(pc, 3)); pgeo.setAttribute('size', new T.BufferAttribute(pz, 1));
 const points = new T.Points(pgeo, new T.ShaderMaterial({ transparent: true, depthWrite: false, blending: T.AdditiveBlending, uniforms: { k: { value: 600 } }, vertexShader: 'attribute float size;attribute vec3 color;varying vec3 c;uniform float k;void main(){c=color;vec4 m=modelViewMatrix*vec4(position,1.);gl_PointSize=size*k/-m.z;gl_Position=projectionMatrix*m;}', fragmentShader: 'varying vec3 c;void main(){float d=length(gl_PointCoord-.5)*2.;if(d>1.)discard;gl_FragColor=vec4(c*(1.-d)*(1.6-d),1.);}' })); points.frustumCulled = false; scene.add(points);
 function burst(at, color, n = 14, speed = 4, size = .22, up = 2) { const c = new T.Color(color); for (let i = 0; i < n; i++) { const p = parts[pi = (pi + 1) % N], a = rnd(6.3), e = rnd(1.5, -.3); Object.assign(p, { x: at.x, y: at.y, z: at.z, vx: Math.cos(a) * Math.cos(e) * rnd(speed), vy: Math.sin(e) * rnd(speed) + up * Math.random(), vz: Math.sin(a) * Math.cos(e) * rnd(speed), l: 1, d: rnd(2.6, 1.3) * Math.min(SPEED, 3), c, s: size * rnd(1.3, .6), g: 7 }); } }
-function ember() { const p = parts[pi = (pi + 1) % N]; Object.assign(p, { x: rnd(19, -19), y: .1, z: rnd(19, -19), vx: rnd(.5, -.2), vy: rnd(.9, .3), vz: rnd(.3, -.3), l: 1, d: rnd(.3, .15), c: new T.Color(0xff7a30), s: rnd(.11, .05), g: 0 }); }
+function ember() { const p = parts[pi = (pi + 1) % N]; Object.assign(p, { x: rnd(H + 1, -H - 1), y: .1, z: rnd(H + 1, -H - 1), vx: rnd(.5, -.2), vy: rnd(.9, .3), vz: rnd(.3, -.3), l: 1, d: rnd(.3, .15), c: new T.Color(0xff7a30), s: rnd(.11, .05), g: 0 }); }
 const flash = new T.PointLight(0xffffff, 0, 12); scene.add(flash);
 function light(at, color, power = 40) { flash.position.copy(at); flash.color.set(color); flash.intensity = power; }
 const boltGeo = new T.CylinderGeometry(.045, .045, 1, 6).rotateX(Math.PI / 2), orbGeo = new T.SphereGeometry(.2, 12, 10), glowMat = {}, gm = c => glowMat[c] ??= new T.MeshBasicMaterial({ color: new T.Color(c).multiplyScalar(2.5), fog: false });
@@ -175,14 +177,14 @@ function overlay(plan) {
 }
 
 // ---- camera and picking ----
-const ctl = new T.OrbitControls(cam, cv); Object.assign(ctl, { enableDamping: true, dampingFactor: .09, minDistance: 9, maxDistance: 125, minPolarAngle: .05, maxPolarAngle: 1.35, zoomSpeed: .8, autoRotateSpeed: .5 });
-ctl.addEventListener('change', () => { ctl.target.x = T.MathUtils.clamp(ctl.target.x, -16, 16); ctl.target.z = T.MathUtils.clamp(ctl.target.z, -16, 16); ctl.target.y = 0; });
-function home(tilt = .62) { const need = 20.5 / Math.tan(cam.fov * Math.PI / 360), d = Math.max(need * .98, need / cam.aspect * .92); scene.fog.near = d * 1.15; scene.fog.far = d * 2.8; const z = cam.aspect < .8 ? 5 : 1, x = size[1] < 560 && cam.aspect > 1.3 ? -5 : 0; ctl.target.set(x, 0, z); cam.position.set(x, Math.cos(tilt) * d, Math.sin(tilt) * d + z); ctl.update(); }
+const ctl = new T.OrbitControls(cam, cv); Object.assign(ctl, { enableDamping: true, dampingFactor: .09, minDistance: 9, maxDistance: 125 * F, minPolarAngle: .05, maxPolarAngle: 1.35, zoomSpeed: .8, autoRotateSpeed: .5 });
+ctl.addEventListener('change', () => { ctl.target.x = T.MathUtils.clamp(ctl.target.x, 2 - H, H - 2); ctl.target.z = T.MathUtils.clamp(ctl.target.z, 2 - H, H - 2); ctl.target.y = 0; });
+function home(tilt = .62) { const need = 20.5 * F / Math.tan(cam.fov * Math.PI / 360), d = Math.max(need * .98, need / cam.aspect * .92); scene.fog.near = d * 1.15; scene.fog.far = d * 2.8; const z = (cam.aspect < .8 ? 5 : 1) * F, x = size[1] < 560 && cam.aspect > 1.3 ? -5 * F : 0; ctl.target.set(x, 0, z); cam.position.set(x, Math.cos(tilt) * d, Math.sin(tilt) * d + z); ctl.update(); }
 const ray = new T.Raycaster(), plane = new T.Plane(V(0, 1, 0), 0);
 function aim(e) { const b = cv.getBoundingClientRect(); ray.setFromCamera(new T.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), cam); }
 /** What is under the pointer: {unit} or {x, y} in kernel coordinates. */
 function pick(e) { aim(e); let best = null, bd = 1e9; const box = new T.Box3(), hit = V(); for (const [i, v] of units) { const p = v.g.position, r = v.r * .85; box.min.set(p.x - r, 0, p.z - r); box.max.set(p.x + r, v.h, p.z + r); if (ray.ray.intersectBox(box, hit)) { const d = hit.distanceTo(cam.position); if (d < bd) { bd = d; best = i; } } }
-  const g = ray.ray.intersectPlane(plane, V()); const c = v => Math.round(T.MathUtils.clamp(v * 100 + 1800, 0, 3600)); return { unit: best, x: g ? c(g.x) : 0, y: g ? c(g.z) : 0, on: !!g && Math.abs(g.x) < 19.5 && Math.abs(g.z) < 19.5 }; }
+  const g = ray.ray.intersectPlane(plane, V()); const c = v => Math.round(T.MathUtils.clamp(v * 100 + board / 2, 0, board)); return { unit: best, x: g ? c(g.x) : 0, y: g ? c(g.z) : 0, on: !!g && Math.abs(g.x) < H + 1.5 && Math.abs(g.z) < H + 1.5 }; }
 const screen = p => { const v = pos(p, .1).project(cam), b = cv.getBoundingClientRect(); return { x: b.left + (v.x + 1) / 2 * b.width, y: b.top + (1 - v.y) / 2 * b.height }; };
 
 // ---- frame loop ----
@@ -234,5 +236,5 @@ return { cv, pick, overlay, play, home, portrait, focus, release, screen, setObj
   sync(list) { for (const u of list) { const v = units.get(u.i); if (!v) continue; if (u.hp <= 0) { scene.remove(v.g); units.delete(u.i); continue; } v.g.position.copy(pos(u)); if (v.hp !== u.hp) setHp(v, u.hp); paintUnit(v, u); } },
   zones(side, on) { zones.forEach((z, s) => { z.visible = on; z.children[0].material.opacity = s === side ? .07 : .02; z.children[1].material.opacity = s === side ? .9 : .25; }); },
   orbit(on) { ctl.autoRotate = on; },
-  destroy() { dead = true; for (const k of tasks) { k.fn(1); k.done(); } tasks.clear(); ctl.dispose(); cv.remove(); renderer.dispose(); } };
+  destroy() { dead = true; for (const k of tasks) { k.fn(1); k.done(); } tasks.clear(); ctl.dispose(); cv.remove(); renderer.dispose(); renderer.forceContextLoss(); } };
 }

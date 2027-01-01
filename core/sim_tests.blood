@@ -5,7 +5,7 @@ priv fn new_log() -> Log { Log { len: 0, data: [0; 1023] } }
 /// A match in play with every unit parked out of the way along its own edge.
 priv fn parked(army0: i32, army1: i32) -> Match {
     let log = new_log()
-    let m = start(army0, army1, 1, mut log)
+    let m = start(0, army0, army1, 1, mut log)
     for i: u64 in 0..8 {
         m.units[i].x = 300 + (i % 4).to_i32() * 900
         m.units[i].y = if i < 4 { 3400 } else { 200 }
@@ -182,7 +182,7 @@ test "objectives are sticky and a contested marker does not flip" {
 
 /// Structural rules every reachable match must satisfy.
 priv fn sound(m: Match) -> bool {
-    for i: i32 in 0..8 {
+    for i: i32 in 0..m.count() {
         let u = m.units[i.to_u64()]
         if !u.alive() || u.placed == 0 { continue }
         let p = u.prof()
@@ -195,25 +195,25 @@ priv fn sound(m: Match) -> bool {
 }
 
 /// Plays a whole match with arbitrary orders; true when it stays sound and ends.
-priv fn playout(mut t: std.Tape) -> bool {
+priv fn playout(mut t: std.Tape, size: i32) -> bool {
     let log = new_log()
-    let m = start(t.pick(2).to_i32(), t.pick(2).to_i32(), t.draw<u64>(), mut log)
-    for _ in 0..1500 {
+    let m = start(size, t.pick(2).to_i32(), t.pick(2).to_i32(), t.draw<u64>(), mut log)
+    for _ in 0..3000 {
         if m.phase == OVER { return true }
         let before = m
         let seed = t.draw<u64>()
         let c = Cmd { op: OP_STRIKE, unit: m.defender, target: t.pick(2).to_i32() - 1 }
         if m.phase != STRIKE {
-            let u = m.active * 4 + t.pick(4).to_i32()
+            let u = m.active * m.per() + t.pick(m.per().to_u64()).to_i32()
             let op = if m.phase == DEPLOY { OP_DEPLOY } else { 1 + t.pick(5).to_i32() }
-            let x = t.pick(3601).to_i64()
-            let y = t.pick(3601).to_i64()
+            let x = t.pick(clash.geo.board(size).to_u64() + 1).to_i64()
+            let y = t.pick(clash.geo.board(size).to_u64() + 1).to_i64()
             if op == OP_ADVANCE || op == OP_RUSH {
                 let p = reach(m, u, op, x, y)
                 x = p.0
                 y = p.1
             }
-            let foe = (1 - m.active) * 4 + t.pick(4).to_i32()
+            let foe = (1 - m.active) * m.per() + t.pick(m.per().to_u64()).to_i32()
             let target = if op == OP_CHARGE || (op < OP_RUSH && op != OP_DEPLOY && t.pick(3) > 0) { foe } else { -1 }
             c = Cmd { op, unit: u, x: x.to_i32(), y: y.to_i32(), target }
         }
@@ -225,5 +225,35 @@ priv fn playout(mut t: std.Tape) -> bool {
 }
 
 test "any sequence of orders keeps the match sound and reaches an end" {
-    verify.property(seed: 36, trials: 60) { mut t => playout(mut t) }
+    verify.property(seed: 36, trials: 60) { mut t => playout(mut t, 0) }
+}
+
+test "bigger battles stay sound and reach an end too" {
+    verify.property(seed: 48, trials: 12) { mut t => playout(mut t, 1) }
+    verify.property(seed: 60, trials: 12) { mut t => playout(mut t, 2) }
+}
+
+test "every board is fair: turned half a circle it is the same board" {
+    for size: i32 in 0..clash.geo.SIZES {
+        let b = clash.geo.board(size)
+        for i: i32 in 0..clash.geo.pieces(size) {
+            let p = clash.geo.piece(size, i)
+            assert (p.kind == clash.geo.PILLAR) == (i < clash.geo.pillars(size))
+            let twin = clash.geo.piece(size, i ^ 1)
+            for k in 0..p.n { assert clash.geo.inside(twin, b - p.pts[k * 2].to_i64(), b - p.pts[k * 2 + 1].to_i64()) }
+            // A big base can stand on every marker, whatever is around it.
+            for o in 0..clash.geo.marks(size) {
+                let at = clash.geo.mark(size, o)
+                if p.kind == clash.geo.PILLAR { assert !clash.geo.sweeps(p, at.0, at.1, at.0, at.1, 180) }
+            }
+        }
+    }
+}
+
+test "a big battle has one hero a side" {
+    let log = new_log()
+    let m = start(2, 0, 1, 1, mut log)
+    let heroes: i32 = 0
+    for i: u64 in 0..16 { if m.units[i].kind % 4 == 0 { heroes += 1 } }
+    assert m.count() == 16 && heroes == 2 && m.side_of(7) == 0 && m.side_of(8) == 1
 }

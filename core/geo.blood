@@ -1,12 +1,32 @@
-/// Fixed-point 2D geometry. 100 units = 1 inch; the board is 3600 x 3600.
+/// Fixed-point 2D geometry. 100 units = 1 inch; the board is square: 36, 48 or 60 inches a side.
 namespace clash.geo
 
-pub const BOARD: i64 = 3600
 pub const PILLAR: i32 = 0
 pub const BARRICADE: i32 = 1
 pub const CRATER: i32 = 2
 pub const ACID: i32 = 3
-pub const PIECES: i32 = 10
+
+/// Battle sizes: 0 Skirmish, 1 Battle, 2 War.
+pub const SIZES: i32 = 3
+pub fn board(size: i32) -> i64 { 3600 + size.to_i64() * 1200 }
+pub fn pieces(size: i32) -> i32 { 10 + size * 4 }
+/// Pillars come first in every layout.
+pub fn pillars(size: i32) -> i32 { 4 + size * 2 }
+pub fn marks(size: i32) -> u64 { if size == 0 { 3 } else { 5 } }
+
+/// Centre of objective marker `i`: three across the middle, then one in front of each side.
+pub fn mark(size: i32, i: u64) -> (i64, i64) {
+    if size == 0 { return (700 + i.to_i64() * 1100, 1800) }
+    let b = board(size)
+    let p: (i64, i64) = match i {
+        0 => (b / 6, b / 2),
+        1 => (b / 2, b / 2),
+        2 => (b - b / 6, b / 2),
+        3 => if size == 1 { (3400, 1800) } else { (4200, 2250) },
+        _ => if size == 1 { (1400, 3000) } else { (1800, 3750) },
+    }
+    p
+}
 
 /// A convex terrain polygon with `n` corners stored as x, y pairs.
 @derive(Copy)
@@ -26,8 +46,18 @@ priv fn hex(kind: i32, x: i32, y: i32, r: i32) -> Piece {
     Piece { kind, n: 6, pts: [x - r, y, x - h, y - v, x + h, y - v, x + r, y, x + h, y + v, x - h, y + v] }
 }
 
-/// The preset board. Pieces come in pairs rotated 180 degrees, so neither side is favoured.
-pub fn piece(i: i32) -> Piece {
+/// The preset boards. Pieces come in pairs rotated 180 degrees, so neither side is favoured.
+pub fn piece(size: i32, i: i32) -> Piece {
+    if size == 0 { return skirmish(i) }
+    let p = if size == 1 { battle(i / 2) } else { war(i / 2) }
+    if i % 2 == 1 {
+        let b = board(size).to_i32()
+        for k in 0..p.n * 2 { p.pts[k] = b - p.pts[k] }
+    }
+    p
+}
+
+priv fn skirmish(i: i32) -> Piece {
     match i {
         0 => quad(PILLAR, 1150, 1350, 110, 110, 30),
         1 => quad(PILLAR, 2450, 2250, 110, 110, 30),
@@ -39,6 +69,32 @@ pub fn piece(i: i32) -> Piece {
         7 => hex(CRATER, 2950, 2300, 210),
         8 => hex(ACID, 2330, 1620, 180),
         _ => hex(ACID, 1270, 1980, 180),
+    }
+}
+
+priv fn battle(i: i32) -> Piece {
+    match i {
+        0 => quad(PILLAR, 1500, 1800, 110, 110, 30),
+        1 => quad(PILLAR, 700, 3000, 110, 110, 30),
+        2 => quad(PILLAR, 3300, 2300, 110, 110, 30),
+        3 => quad(BARRICADE, 2400, 1750, 260, 45, 0),
+        4 => quad(BARRICADE, 2900, 2750, 260, 45, 0),
+        5 => hex(CRATER, 800, 1800, 210),
+        _ => hex(ACID, 2850, 2050, 180),
+    }
+}
+
+priv fn war(i: i32) -> Piece {
+    match i {
+        0 => quad(PILLAR, 1900, 2300, 110, 110, 30),
+        1 => quad(PILLAR, 900, 3800, 110, 110, 30),
+        2 => quad(PILLAR, 3700, 2700, 110, 110, 30),
+        3 => quad(PILLAR, 1500, 2700, 110, 110, 30),
+        4 => quad(BARRICADE, 3000, 2300, 260, 45, 0),
+        5 => quad(BARRICADE, 2500, 2750, 260, 45, 0),
+        6 => hex(CRATER, 1000, 2350, 210),
+        7 => hex(CRATER, 4700, 2700, 210),
+        _ => hex(ACID, 3350, 2550, 180),
     }
 }
 

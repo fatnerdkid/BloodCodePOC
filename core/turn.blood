@@ -1,9 +1,11 @@
 /// Activation order as a tiny pure state machine, so it can be model-checked exhaustively.
-/// Unit `i` belongs to side 0 when `i < 4`, else side 1; sets of units are bit masks.
+/// Unit `i` belongs to side 0 when `i < per`, else side 1; sets of units are bit masks.
 namespace clash.turn
 
 @derive(Copy, Eq, Ord, Hash, Show)
 pub struct Turn {
+    /// Units a side, 4 to 8.
+    pub per: u32
     pub round: i32
     pub active: i32
     /// Side that first ran out of units to activate this round, or -1.
@@ -17,9 +19,12 @@ pub struct Turn {
 
 pub const ROUNDS: i32 = 4
 
-pub fn side_mask(side: i32) -> u32 { if side == 0 { 0x0f } else { 0xf0 } }
+pub fn side_mask(per: u32, side: i32) -> u32 {
+    let low: u32 = (1 << per) - 1
+    if side == 0 { low } else { low << per }
+}
 
-pub fn has_ready(t: Turn, side: i32) -> bool { (t.alive & side_mask(side) & (t.done ^ 0xff)) != 0 }
+pub fn has_ready(t: Turn, side: i32) -> bool { (t.alive & side_mask(t.per, side) & (t.done ^ 0xffff)) != 0 }
 
 /// Advances past a finished activation. `t.done` already contains the unit that just acted.
 pub fn next(t: Turn) -> Turn {
@@ -44,7 +49,7 @@ pub fn next(t: Turn) -> Turn {
     }
     n.round += 1
     n.done = 0
-    n.active = if (n.alive & side_mask(n.finisher)) != 0 { n.finisher } else { 1 - n.finisher }
+    n.active = if (n.alive & side_mask(n.per, n.finisher)) != 0 { n.finisher } else { 1 - n.finisher }
     n.finisher = -1
     n
 }

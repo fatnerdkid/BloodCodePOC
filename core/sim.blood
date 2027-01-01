@@ -82,9 +82,17 @@ pub struct Match {
     pub from_x: i32
     pub from_y: i32
     pub aura_used: [i32; 2]
-    pub objectives: [i32; 3]
-    pub units: [Unit; 8]
+    pub objectives: [i32; 5]
+    /// Battle size, 0 to 2: sets the board and the units a side.
+    pub size: i32
+    /// Side 0 fills the first `per()` slots, side 1 the next; the rest stay blank.
+    pub units: [Unit; 16]
 }
+
+/// Units a side.
+pub fn Match.per(m: Match) -> i32 { 4 + m.size * 2 }
+pub fn Match.count(m: Match) -> i32 { m.per() * 2 }
+pub fn Match.side_of(m: Match, u: i32) -> i32 { if u < m.per() { 0 } else { 1 } }
 
 @repr(C) @derive(Copy)
 pub struct Log {
@@ -139,7 +147,6 @@ pub fn profile(kind: i32) -> Profile {
     }
 }
 
-pub fn side_of(u: i32) -> i32 { if u < 4 { 0 } else { 1 } }
 pub fn Unit.prof(u: Unit) -> Profile { profile(u.kind) }
 pub fn Unit.alive(u: Unit) -> bool { u.hp > 0 }
 pub fn Unit.models(u: Unit) -> i32 {
@@ -148,8 +155,6 @@ pub fn Unit.models(u: Unit) -> i32 {
 }
 pub fn Unit.at_half(u: Unit) -> bool { u.hp * 2 <= u.prof().models * u.prof().tough }
 priv fn Unit.r(u: Unit) -> i64 { u.prof().radius.to_i64() }
-
-pub fn objective_x(i: u64) -> i64 { 700 + i.to_i64() * 1100 }
 
 // ---- dice -------------------------------------------------------------------------------------
 
@@ -208,16 +213,18 @@ priv fn roll(mut l: Log, mut d: Dice, unit: i32, kind: i32, n: i32, need: i32) -
 // ---- setup ------------------------------------------------------------------------------------
 
 /// A fresh match. Army 0 is Iron Vanguard, army 1 is Xeno Swarm; mirrors are allowed.
-pub fn start(army0: i32, army1: i32, seed: u64, mut log: Log) -> Match {
+pub fn start(size: i32, army0: i32, army1: i32, seed: u64, mut log: Log) -> Match {
     let blank = Unit { kind: 0, x: 0, y: 0, hp: 0, placed: 0, done: 0, shaken: 0, fatigued: 0 }
     let m = Match {
         phase: DEPLOY, round: 1, active: 0, finisher: -1, winner: -1, attacker: -1, defender: -1, dealt: 0,
-        from_x: 0, from_y: 0, aura_used: [0, 0], objectives: [-1, -1, -1],
-        units: [blank, blank, blank, blank, blank, blank, blank, blank],
+        from_x: 0, from_y: 0, aura_used: [0, 0], objectives: [-1; 5], size,
+        units: [blank; 16],
     }
-    for i: i32 in 0..8 {
-        let army = if i < 4 { army0 } else { army1 }
-        let kind = army * 4 + i % 4
+    for i: i32 in 0..m.count() {
+        let army = if m.side_of(i) == 0 { army0 } else { army1 }
+        // One of each unit, then more of the rest: there is only ever one hero.
+        let slot = i % m.per()
+        let kind = army * 4 + (if slot < 4 { slot } else { (slot - 4) % 3 + 1 })
         let p = profile(kind)
         m.units[i.to_u64()] = Unit { kind, hp: p.models * p.tough, ..blank }
     }
@@ -245,12 +252,12 @@ pub fn start(army0: i32, army1: i32, seed: u64, mut log: Log) -> Match {
 /// Whether `u` swept from its position to (x, y) stays on the board and clear of pillars and bases.
 priv fn clear_path(m: Match, u: i32, ax: i64, ay: i64, x: i64, y: i64, ignore: i32) -> bool {
     let r = m.units[u.to_u64()].r()
-    if x < r || y < r || x > clash.geo.BOARD - r || y > clash.geo.BOARD - r { return false }
-    for i in 0..clash.geo.PIECES {
-        let p = clash.geo.piece(i)
+    if x < r || y < r || x > clash.geo.board(m.size) - r || y > clash.geo.board(m.size) - r { return false }
+    for i in 0..clash.geo.pieces(m.size) {
+        let p = clash.geo.piece(m.size, i)
         if p.kind == clash.geo.PILLAR && clash.geo.sweeps(p, ax, ay, x, y, r) { return false }
     }
-    for i: i32 in 0..8 {
+    for i: i32 in 0..m.count() {
         let o = m.units[i.to_u64()]
         if i != u && i != ignore && o.alive() && o.placed == 1 {
             if clash.geo.near(o.x.to_i64(), o.y.to_i64(), ax, ay, x, y, r + o.r()) { return false }
@@ -261,8 +268,8 @@ priv fn clear_path(m: Match, u: i32, ax: i64, ay: i64, x: i64, y: i64, ignore: i
 
 pub fn touches(m: Match, u: i32, x: i64, y: i64, kind: i32) -> bool {
     let me = m.units[u.to_u64()]
-    for i in 0..clash.geo.PIECES {
-        let p = clash.geo.piece(i)
+    for i in 0..clash.geo.pieces(m.size) {
+        let p = clash.geo.piece(m.size, i)
         if p.kind == kind && clash.geo.sweeps(p, me.x.to_i64(), me.y.to_i64(), x, y, me.r()) { return true }
     }
     false
@@ -283,11 +290,11 @@ pub fn can_move(m: Match, u: i32, op: i32, x: i64, y: i64, ignore: i32) -> bool 
     clear_path(m, u, me.x.to_i64(), me.y.to_i64(), x, y, ignore)
 }
 
-/// Whether (x, y) is a legal deployment spot: side 0 holds the bottom edge, side 1 the top.
+/// Whether (x, y) is a legal deployment spot: side 0 holds the bottom third, side 1 the top.
 pub fn can_deploy(m: Match, u: i32, x: i64, y: i64) -> bool {
     let r = m.units[u.to_u64()].r()
-    if side_of(u) == 0 && y - r < clash.geo.BOARD - 1200 { return false }
-    if side_of(u) == 1 && y + r > 1200 { return false }
+    if m.side_of(u) == 0 && y - r < clash.geo.board(m.size) * 2 / 3 { return false }
+    if m.side_of(u) == 1 && y + r > clash.geo.board(m.size) / 3 { return false }
     clear_path(m, u, x, y, x, y, -1)
 }
 
@@ -305,7 +312,7 @@ pub fn Route.end(r: Route) -> (i64, i64) { (r.pts[r.legs * 2 - 2], r.pts[r.legs 
 pub fn span(ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
     let d2 = clash.geo.dist2(ax, ay, bx, by)
     let lo: i64 = 0
-    let hi: i64 = 8192
+    let hi: i64 = 16384
     while lo < hi {
         let mid = (lo + hi) / 2
         if mid * mid >= d2 { hi = mid } else { lo = mid + 1 }
@@ -315,8 +322,8 @@ pub fn span(ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
 
 priv fn leg_ok(m: Match, u: i32, ax: i64, ay: i64, bx: i64, by: i64, target: i32, avoid: bool) -> bool {
     if avoid {
-        for i in 0..clash.geo.PIECES {
-            let p = clash.geo.piece(i)
+        for i in 0..clash.geo.pieces(m.size) {
+            let p = clash.geo.piece(m.size, i)
             if p.kind == clash.geo.CRATER && clash.geo.sweeps(p, ax, ay, bx, by, m.units[u.to_u64()].r()) { return false }
         }
     }
@@ -333,14 +340,15 @@ priv fn leg_end(m: Match, u: i32, x: i64, y: i64, tx: i64, ty: i64, target: i32)
     if target < 0 { (tx, ty) } else { contact(m, u, x, y, target) }
 }
 
-/// Centre and rough radius of obstacle `o`: the four pillars, then the eight units.
+/// Centre and rough radius of obstacle `o`: the pillars, then the units.
 priv fn obstacle(m: Match, u: i32, target: i32, o: i32) -> Option<(i64, i64, i64)> {
-    if o >= 4 {
-        let b = m.units[(o - 4).to_u64()]
-        if o - 4 == u || o - 4 == target || !b.alive() || b.placed == 0 { return .None }
+    let first = clash.geo.pillars(m.size)
+    if o >= first {
+        let b = m.units[(o - first).to_u64()]
+        if o - first == u || o - first == target || !b.alive() || b.placed == 0 { return .None }
         return .Some((b.x.to_i64(), b.y.to_i64(), b.r()))
     }
-    let p = clash.geo.piece(o)
+    let p = clash.geo.piece(m.size, o)
     let cx: i64 = 0
     let cy: i64 = 0
     for c in 0..p.n {
@@ -360,7 +368,7 @@ priv fn detour(m: Match, u: i32, tx: i64, ty: i64, target: i32, max: i64, avoid:
     let wy: [i64; 264] = [0; 264]
     let from: [i64; 264] = [0; 264]
     let n: u64 = 0
-    for o: i32 in 0..12 {
+    for o: i32 in 0..clash.geo.pillars(m.size) + m.count() {
         let .Some(b) = obstacle(m, u, target, o) else { continue }
         let cx = b.0
         let cy = b.1
@@ -391,11 +399,13 @@ priv fn detour(m: Match, u: i32, tx: i64, ty: i64, target: i32, max: i64, avoid:
     }
     if len <= max { return best }
     // Then two bends: the second one must see the destination.
-    for o: i32 in 0..12 {
+    for o: i32 in 0..clash.geo.pillars(m.size) + m.count() {
         let .Some(b) = obstacle(m, u, target, o) else { continue }
         let cx = b.0
         let cy = b.1
         let r = b.2
+        // Crowded boards skip obstacles out of reach, to stay quick.
+        if m.size > 0 && clash.geo.dist2(sx, sy, cx, cy) > (max + 500) * (max + 500) { continue }
         for k: i64 in 0..24 {
             let ring = (r + me.r() + 3) * (if k < 12 { 104 } else { 125 }) / 100
             let x = cx + dir_x(k) * ring / 1000
@@ -515,8 +525,8 @@ pub fn sight(m: Match, u: i32, x: i64, y: i64, t: i32) -> i32 {
     let max = p.range.to_i64() + me.r() + foe.r()
     if p.range == 0 || clash.geo.dist2(x, y, fx, fy) > max * max { return SIGHT_FAR }
     let cover = false
-    for i in 0..clash.geo.PIECES {
-        let q = clash.geo.piece(i)
+    for i in 0..clash.geo.pieces(m.size) {
+        let q = clash.geo.piece(m.size, i)
         if q.kind == clash.geo.PILLAR && clash.geo.sweeps(q, x, y, fx, fy, 1) { return SIGHT_BLOCKED }
         if q.kind == clash.geo.BARRICADE || q.kind == clash.geo.CRATER {
             // Shooting out of a piece you are standing in or against is free; being in one is not.
@@ -529,16 +539,16 @@ pub fn sight(m: Match, u: i32, x: i64, y: i64, t: i32) -> i32 {
 
 /// Whether the unit may use the Tactical Aura this turn: once per round, near a steady Captain.
 pub fn aura_ready(m: Match, u: i32, x: i64, y: i64) -> bool {
-    let side = side_of(u)
+    let side = m.side_of(u)
     if m.aura_used[side.to_u64()] == 1 { return false }
     near_friend(m, u, x, y, { p: Profile => p.tactical_aura == 1 })
 }
 
 priv fn near_friend(m: Match, u: i32, x: i64, y: i64, has: Profile -> bool) -> bool {
     let me = m.units[u.to_u64()]
-    for i: i32 in 0..8 {
+    for i: i32 in 0..m.count() {
         let o = m.units[i.to_u64()]
-        if i != u && side_of(i) == side_of(u) && o.alive() && o.shaken == 0 && has(o.prof()) {
+        if i != u && m.side_of(i) == m.side_of(u) && o.alive() && o.shaken == 0 && has(o.prof()) {
             let max = 600 + me.r() + o.r()
             if clash.geo.dist2(x, y, o.x.to_i64(), o.y.to_i64()) <= max * max { return true }
         }
@@ -651,12 +661,12 @@ priv fn end_melee(mut m: Match, mut log: Log, mut d: Dice, dealt: i32, taken: i3
 pub fn turn_of(m: Match) -> clash.turn.Turn {
     let alive: u32 = 0
     let done: u32 = 0
-    for i: u32 in 0..8 {
+    for i: u32 in 0..m.count().to_u32() {
         let u = m.units[i.to_u64()]
         if u.alive() { alive |= 1 << i }
         if u.done == 1 { done |= 1 << i }
     }
-    clash.turn.Turn { round: m.round, active: m.active, finisher: m.finisher, alive, done, over: false, round_ended: false }
+    clash.turn.Turn { per: m.per().to_u32(), round: m.round, active: m.active, finisher: m.finisher, alive, done, over: false, round_ended: false }
 }
 
 priv fn finish(mut m: Match, mut log: Log, u: i32) {
@@ -674,7 +684,7 @@ priv fn finish(mut m: Match, mut log: Log, u: i32) {
     } else if t.round_ended {
         m.round = t.round
         m.aura_used = [0, 0]
-        for i: u64 in 0..8 {
+        for i: u64 in 0..m.count().to_u64() {
             m.units[i].done = 0
             m.units[i].fatigued = 0
         }
@@ -684,20 +694,21 @@ priv fn finish(mut m: Match, mut log: Log, u: i32) {
 
 pub fn held(m: Match, side: i32) -> i32 {
     let n: i32 = 0
-    for i: u64 in 0..3 {
+    for i: u64 in 0..clash.geo.marks(m.size) {
         if m.objectives[i] == side { n += 1 }
     }
     n
 }
 
 priv fn score(mut m: Match, mut log: Log) {
-    for o: u64 in 0..3 {
+    for o: u64 in 0..clash.geo.marks(m.size) {
+        let at = clash.geo.mark(m.size, o)
         let here = [false, false]
-        for i: i32 in 0..8 {
+        for i: i32 in 0..m.count() {
             let u = m.units[i.to_u64()]
             let max = 300 + u.r()
-            if u.alive() && u.shaken == 0 && clash.geo.dist2(u.x.to_i64(), u.y.to_i64(), objective_x(o), 1800) <= max * max {
-                here[side_of(i).to_u64()] = true
+            if u.alive() && u.shaken == 0 && clash.geo.dist2(u.x.to_i64(), u.y.to_i64(), at.0, at.1) <= max * max {
+                here[m.side_of(i).to_u64()] = true
             }
         }
         if here[0] != here[1] {
@@ -713,13 +724,13 @@ priv fn score(mut m: Match, mut log: Log) {
 // ---- commands ---------------------------------------------------------------------------------
 
 priv fn enemy_ok(m: Match, u: i32, t: i32) -> bool {
-    t >= 0 && t < 8 && side_of(t) != side_of(u) && m.units[t.to_u64()].alive()
+    t >= 0 && t < m.count() && m.side_of(t) != m.side_of(u) && m.units[t.to_u64()].alive()
 }
 
 /// Applies one command. On any non-zero code the match is unchanged.
 pub fn apply(mut m: Match, c: Cmd, seed: u64, mut log: Log) -> i32 {
     log.len = 0
-    if c.unit < 0 || c.unit > 7 { return E_UNIT }
+    if c.unit < 0 || c.unit >= m.count() { return E_UNIT }
     let d = Dice.new(seed)
     let i = c.unit.to_u64()
     if c.op == OP_STRIKE {
@@ -733,10 +744,10 @@ pub fn apply(mut m: Match, c: Cmd, seed: u64, mut log: Log) -> i32 {
         return 0
     }
     let me = m.units[i]
-    if side_of(c.unit) != m.active || !me.alive() { return E_UNIT }
+    if m.side_of(c.unit) != m.active || !me.alive() { return E_UNIT }
     let x = c.x.to_i64()
     let y = c.y.to_i64()
-    if x < 0 || y < 0 || x > clash.geo.BOARD || y > clash.geo.BOARD { return E_MOVE }
+    if x < 0 || y < 0 || x > clash.geo.board(m.size) || y > clash.geo.board(m.size) { return E_MOVE }
     if c.op == OP_DEPLOY {
         if m.phase != DEPLOY { return E_PHASE }
         if me.placed == 1 { return E_UNIT }
@@ -747,8 +758,8 @@ pub fn apply(mut m: Match, c: Cmd, seed: u64, mut log: Log) -> i32 {
         log.add(L_MOVE, c.unit, c.x, c.y)
         m.active = 1 - m.active
         let left = false
-        for u in m.units {
-            if u.placed == 0 { left = true }
+        for u: u64 in 0..m.count().to_u64() {
+            if m.units[u].placed == 0 { left = true }
         }
         if !left {
             m.phase = PLAY
@@ -813,7 +824,7 @@ pub fn apply(mut m: Match, c: Cmd, seed: u64, mut log: Log) -> i32 {
         let need = p.quality
         if c.aura == 1 {
             need -= 1
-            m.aura_used[side_of(c.unit).to_u64()] = 1
+            m.aura_used[m.side_of(c.unit).to_u64()] = 1
             log.add(L_RULE, c.unit, R_AURA, 0)
         }
         let n = m.units[i].models() * p.shots

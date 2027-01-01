@@ -2,8 +2,8 @@
 namespace clash.wasm
 
 @export("gc_start")
-pub fn gc_start(mut m: clash.sim.Match, army0: i32, army1: i32, seed: u64, mut log: clash.sim.Log) {
-    m = clash.sim.start(army0, army1, seed, mut log)
+pub fn gc_start(mut m: clash.sim.Match, size: i32, army0: i32, army1: i32, seed: u64, mut log: clash.sim.Log) {
+    m = clash.sim.start(size, army0, army1, seed, mut log)
 }
 
 @export("gc_apply")
@@ -11,11 +11,11 @@ pub fn gc_apply(mut m: clash.sim.Match, op: i32, unit: i32, x: i32, y: i32, targ
     clash.sim.apply(mut m, clash.sim.Cmd { op, unit, x, y, target, aura }, seed, mut log)
 }
 
-/// Farthest legal point towards (x, y), packed as x * 4096 + y.
+/// Farthest legal point towards (x, y), packed as x * 8192 + y.
 @export("gc_reach")
 pub fn gc_reach(m: clash.sim.Match, unit: i32, op: i32, x: i32, y: i32) -> i32 {
     let p = clash.sim.reach(m, unit, op, x.to_i64(), y.to_i64())
-    (p.0 * 4096 + p.1).to_i32()
+    (p.0 * 8192 + p.1).to_i32()
 }
 
 @export("gc_can_deploy")
@@ -50,9 +50,22 @@ pub fn gc_profile(kind: i32, mut out: clash.sim.Profile) { out = clash.sim.profi
 
 /// Writes [kind, n, x0, y0, ...] for terrain piece `i`.
 @export("gc_terrain")
-pub fn gc_terrain(i: i32, mut out: [i32]) {
-    let p = clash.geo.piece(i)
+pub fn gc_terrain(size: i32, i: i32, mut out: [i32]) {
+    let p = clash.geo.piece(size, i)
     out[0] = p.kind
     out[1] = p.n.to_i32()
     for k in 0..p.n * 2 { out[k + 2] = p.pts[k] }
+}
+
+/// Writes [board, pieces, markers, x0, y0, ...] for a battle size.
+@export("gc_board")
+pub fn gc_board(size: i32, mut out: [i32]) {
+    out[0] = clash.geo.board(size).to_i32()
+    out[1] = clash.geo.pieces(size)
+    out[2] = clash.geo.marks(size).to_i32()
+    for i in 0..clash.geo.marks(size) {
+        let at = clash.geo.mark(size, i)
+        out[3 + i * 2] = at.0.to_i32()
+        out[4 + i * 2] = at.1.to_i32()
+    }
 }
