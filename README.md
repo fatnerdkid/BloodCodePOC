@@ -1,10 +1,10 @@
 # Grimdark Clash
 
-A small two-player tactical wargame for the browser, inspired by One Page Rules: Grimdark Future. The rules engine is written in [Blood](https://github.com/anomalyco/blood) and compiled to a 31 KB WebAssembly module. This first version is local hotseat: two players share one screen.
+A small two-player tactical wargame for the browser, inspired by One Page Rules: Grimdark Future. The rules engine is written in [Blood](https://github.com/anomalyco/blood) and compiled to a 31 KB WebAssembly module. This first version is local hotseat: two players share one screen, with a 3D table and miniatures.
 
 ## Play
 
-Open `web/index.html` in a browser. Nothing to install or build.
+Open `web/index.html` in a browser with WebGL 2. Nothing to install or build. Drag turns the table, scroll or pinch zooms.
 
 ## Work on it
 
@@ -21,7 +21,11 @@ Needs Blood 0.0.30.
 | `core/turn.blood` | Activation order, model-checked against deadlocks |
 | `core/sim.blood` | Units, movement, shooting, melee, morale, scoring, odds |
 | `core/wasm.blood` | Functions exported to JavaScript |
-| `web/game.js` | Board drawing, input, dice feed (no rules) |
+| `web/game.js` | Input, panels, dice feed and match flow (no rules) |
+| `web/scene.js` | The 3D table: terrain, units, overlays, effects, camera |
+| `web/minis.js` | The miniatures |
+| `web/models.js`, `web/vendor/` | Bundled CC0 models and three.js, see [CREDITS.md](CREDITS.md) |
+| `tools/three-bundle.js` | Entry for rebuilding `web/vendor/three.js` with esbuild |
 
 `apply(match, command, seed)` is deterministic, so a room server can later run the same module and replay a match from its commands and seeds.
 
@@ -38,4 +42,4 @@ Needs Blood 0.0.30.
 
 ## Not built yet
 
-Online rooms (Cloudflare Worker and Durable Object), sound, and special-rule animations.
+Online rooms (Cloudflare Worker and Durable Object), and sound.
