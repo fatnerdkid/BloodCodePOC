@@ -29,7 +29,7 @@ function draw(now) {
   if (u) { if (p.rings) { disc(u.x, u.y, u.p.rush, null, '#f0a530', 9); disc(u.x, u.y, u.p.advance, '#37c8dc22', '#37c8dc', 9); } for (const r of p.rays ?? []) line(from, r.t, ['#3ddc84', '#ffdc5a', '#d8344a77'][r.sight], r.sight === 2 ? 8 : 14, r.sight === 1 ? [46, 32] : []); }
   for (const v of units.values()) token(v, v.x, v.y, v.fade * (v.done ? .6 : 1));
   if (u?.placed) disc(u.x, u.y, u.r + 24, null, '#fff', 12); if (p?.foe) disc(p.foe.x, p.foe.y, p.foe.r + 24, null, '#ff4560', 14);
-  if (p?.spot) { const s = p.spot, c = s.ok === false ? '#ff4560' : s.rush ? '#f0a530' : SIDE[u.side]; if (u.placed) line(u, s, c, 12, [50, 34]); token({ u, hp: u.hp, name: p.name ?? '' }, s.x, s.y, .6); disc(s.x, s.y, u.r, null, c, 14); }
+  if (p?.spot) { const s = p.spot, c = s.ok === false ? '#ff4560' : s.rush ? '#f0a530' : SIDE[u.side]; if (u.placed) [u, ...(p.path ?? [s])].reduce((a, b) => (line(a, b, c, 12, [50, 34]), b)); token({ u, hp: u.hp, name: p.name ?? '' }, s.x, s.y, .6); disc(s.x, s.y, u.r, null, c, 14); }
   for (const s of shots) disc(s.x, s.y, s.r, s.c); for (const f of floats) { g.globalAlpha = f.a; text(f.t, f.x, f.y, 130, f.c); g.globalAlpha = 1; }
 }
 requestAnimationFrame(draw);

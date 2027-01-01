@@ -69,8 +69,34 @@ test "moves stop at their allowance, at craters, pillars and bases" {
     m.units[1].x = 600
     m.units[1].y = 2900
     assert !can_move(m, 1, OP_RUSH, 600, 1900, -1)
-    let p = reach(m, 1, OP_RUSH, 600, 1900)
-    assert p.1 > 2560 && p.1 < 2600
+}
+
+test "a unit walks around a pillar and pays for the whole walk" {
+    let m = parked(0, 1)
+    m.units[0].x = 600
+    m.units[0].y = 2650
+    // The Captain cannot go straight up through the pillar at (600, 2300).
+    assert !can_move(m, 0, OP_RUSH, 600, 1950, -1)
+    let w = route(m, 0, OP_RUSH, 600, 1950, -1)
+    assert w is .Some(r) && r.legs > 1 && r.len > 700 && r.len < 1000
+    // 7 inches as the crow flies, so an Advance cannot make it, but it still gets part of the way.
+    assert route(m, 0, OP_ADVANCE, 600, 1950, -1).is_none()
+    let p = reach(m, 0, OP_ADVANCE, 600, 1950)
+    assert p.1 < 2450 && route(m, 0, OP_ADVANCE, p.0, p.1, -1).is_some()
+    let log = new_log()
+    assert apply(mut m, Cmd { op: OP_RUSH, unit: 0, x: 600, y: 1950 }, 1, mut log) == 0
+    assert m.units[0].y == 1950 && has(log, L_STEP, -1)
+}
+
+test "a charge bends around a pillar" {
+    let m = parked(0, 1)
+    m.units[0].x = 600
+    m.units[0].y = 2650
+    m.units[7].x = 600
+    m.units[7].y = 1900
+    let log = new_log()
+    assert apply(mut m, Cmd { op: OP_CHARGE, unit: 0, target: 7 }, 3, mut log) == 0
+    assert has(log, L_STEP, -1) && m.units[0].fatigued == 1
 }
 
 test "a charge reaches contact, allows one strike-back, then separates" {

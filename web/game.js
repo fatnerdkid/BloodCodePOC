@@ -30,6 +30,7 @@ function read() {
 }
 const unpack = v => v < 0 ? null : { x: v >> 12, y: v & 4095 };
 const reach = (u, op, x, y) => unpack(k.gc_reach(M, u, op, x, y));
+const route = (u, op, x, y, t = -1) => { if (!k.gc_route(M, u, op, x, y, t, TMP, 14)) return null; const a = i32(TMP, 7); return Array.from({ length: a[0] }, (_, i) => ({ x: a[1 + i * 2], y: a[2 + i * 2] })); };
 const odds = (u, at, t, mode, aura) => { k.gc_odds(M, u, at.x, at.y, t, mode, aura ? 1 : 0, ODDS);
   const [sight, dice, hit, save, milli, auraOk] = i32(ODDS, 6); return { sight, dice, hit, save, wounds: milli / 1000, auraOk: !!auraOk }; };
 
@@ -157,6 +158,7 @@ async function report(c) {
       else await view.wait(x === 2 ? .6 : .25);
     }
     else if (kind === 2) { if (c.op === 0) await P.drop(u); else { await P.move(u, { x, y }, moved || c.op === OP_STRIKE); moved = true; } }
+    else if (kind === 12) await P.move(u, { x, y });
     else if (kind === 3) { say(`${name(u)} suffers ${x} wound${x > 1 ? 's' : ''}, ${y} left.`, false, '#ff8d9c'); await P.wound(u, x, y); }
     else if (kind === 4) { say(`${name(u)} is destroyed.`, true, '#ff8d9c'); await P.gone(u); }
     else if (kind === 5) { say(`${name(u)} is Shaken.`, true, '#f7d774'); await P.call(u, 'SHAKEN', '#ffd95e'); }
@@ -215,13 +217,13 @@ function panel() {
         }
       }
       if (!lock) {
-        if (unpack(k.gc_charge(M, sel, foe))) { can = true; box(`Charge ${f}`, odds(sel, u, foe, 1)); row.append(btn('Charge', () => send(CHARGE, sel, { target: foe }), true)); }
+        if (route(sel, CHARGE, 0, 0, foe)) { can = true; box(`Charge ${f}`, odds(sel, u, foe, 1)); row.append(btn('Charge', () => send(CHARGE, sel, { target: foe }), true)); }
         else t('Cannot charge: too far or the path is blocked.');
       }
       if (!can && lock?.op === RUSH) t('A rushing unit cannot shoot.');
       row.append(btn('Back', () => { foe = -1; render(); }));
     } else if (lock) {
-      const acid = k.gc_touches(M, sel, lock.x, lock.y, 3);
+      const acid = k.gc_acid(M, sel, lock.op, lock.x, lock.y, -1);
       t((lock.op === ADVANCE ? (u.p.range ? 'Advance: tap an enemy to shoot, or just move.' : 'Advance to this spot.') : 'Rush: no shooting after this move.') + (acid ? ' This path crosses acid.' : ''));
       row.append(btn(lock.op === ADVANCE ? 'Advance' : 'Rush', () => send(lock.op, sel, lock), true), btn('Back', () => { clear(); render(); }));
     } else {
@@ -257,13 +259,16 @@ function overlay() {
   if (sel < 0 || m.phase > PLAY) return view.overlay(null);
   const u = m.units[sel], spot = lock ?? ghost, play = m.phase === PLAY && !u.shaken, from = spot ?? u;
   const rays = play && u.p.range && spot?.op !== RUSH ? m.units.filter(t => t.side !== u.side && t.hp > 0).map(t => ({ t, sight: odds(sel, from, t.i, 0).sight })).filter(r => r.sight < 3) : [];
-  view.overlay({ unit: u, rings: play && !lock, rays, foe: foe >= 0 ? m.units[foe] : null, spot: spot && { ...spot, rush: spot.op === RUSH, ok: play || !!k.gc_can_deploy(M, sel, spot.x, spot.y) } });
+  const path = !play ? null : spot ? route(sel, spot.op, spot.x, spot.y) : foe >= 0 ? route(sel, CHARGE, 0, 0, foe) : null;
+  view.overlay({ unit: u, path, rings: play && !lock, rays, foe: foe >= 0 ? m.units[foe] : null, spot: spot && { ...spot, rush: spot.op === RUSH, ok: play || !!k.gc_can_deploy(M, sel, spot.x, spot.y) } });
 }
 
 // ---- input ----
 function plan(p) {
-  const u = m.units[sel], op = Math.hypot(u.x - p.x, u.y - p.y) <= u.p.advance ? ADVANCE : RUSH;
-  return { ...reach(sel, op, p.x, p.y), op };
+  const u = m.units[sel], off = q => Math.hypot(q.x - p.x, q.y - p.y), a = { ...reach(sel, ADVANCE, p.x, p.y), op: ADVANCE };
+  if (off(a) < 30) return a;
+  // A Rush only when it really gets closer; otherwise the unit keeps its chance to shoot.
+  const r = { ...reach(sel, RUSH, p.x, p.y), op: RUSH }; return off(r) < off(a) - 30 ? r : a;
 }
 function deploySpot(p) { const u = m.units[sel], r = u.r, c = (v, a, b) => Math.max(a, Math.min(b, v)); return { x: c(p.x, r, 3600 - r), y: u.side ? c(p.y, r, 1200 - r) : c(p.y, 2400 + r, 3600 - r) }; }
 let down = null, queued = null;

@@ -23,13 +23,14 @@ pub fn gc_can_deploy(m: clash.sim.Match, unit: i32, x: i32, y: i32) -> i32 {
     if clash.sim.can_deploy(m, unit, x.to_i64(), y.to_i64()) { 1 } else { 0 }
 }
 
-/// Contact point of a charge packed like `gc_reach`, or -1 when the charge is illegal.
-@export("gc_charge")
-pub fn gc_charge(m: clash.sim.Match, unit: i32, target: i32) -> i32 {
-    match clash.sim.charge_point(m, unit, target) {
-        .Some(p) => (p.0 * 4096 + p.1).to_i32(),
-        .None => -1,
-    }
+/// The walk for a move (target -1) or charge: writes [legs, x0, y0, ...] and returns 1, or 0 when
+/// there is no legal one.
+@export("gc_route")
+pub fn gc_route(m: clash.sim.Match, unit: i32, op: i32, x: i32, y: i32, target: i32, mut out: [i32]) -> i32 {
+    let .Some(w) = clash.sim.route(m, unit, op, x.to_i64(), y.to_i64(), target) else { return 0 }
+    out[0] = w.legs.to_i32()
+    for k in 0..w.legs * 2 { out[k + 1] = w.pts[k].to_i32() }
+    1
 }
 
 @export("gc_odds")
@@ -37,10 +38,11 @@ pub fn gc_odds(m: clash.sim.Match, unit: i32, x: i32, y: i32, target: i32, mode:
     out = clash.sim.odds(m, unit, x.to_i64(), y.to_i64(), target, mode > 0, mode == 1, aura == 1)
 }
 
-/// Whether moving to (x, y) touches terrain of this kind.
-@export("gc_touches")
-pub fn gc_touches(m: clash.sim.Match, unit: i32, x: i32, y: i32, kind: i32) -> i32 {
-    if clash.sim.touches(m, unit, x.to_i64(), y.to_i64(), kind) { 1 } else { 0 }
+/// Whether the walk to (x, y) crosses acid.
+@export("gc_acid")
+pub fn gc_acid(m: clash.sim.Match, unit: i32, op: i32, x: i32, y: i32, target: i32) -> i32 {
+    let .Some(w) = clash.sim.route(m, unit, op, x.to_i64(), y.to_i64(), target) else { return 0 }
+    if clash.sim.route_touches(m, unit, w, clash.geo.ACID) { 1 } else { 0 }
 }
 
 @export("gc_profile")

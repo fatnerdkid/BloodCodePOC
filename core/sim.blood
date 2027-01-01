@@ -34,6 +34,8 @@ pub const L_OBJECTIVE: i32 = 8
 pub const L_ROUND: i32 = 9
 pub const L_OVER: i32 = 10
 pub const L_RULE: i32 = 11
+/// One leg of a bent move; the last leg is an L_MOVE.
+pub const L_STEP: i32 = 12
 
 // Dice kinds (`a` of an L_DICE record).
 pub const D_HIT: i32 = 0
@@ -289,13 +291,188 @@ pub fn can_deploy(m: Match, u: i32, x: i64, y: i64) -> bool {
     clear_path(m, u, x, y, x, y, -1)
 }
 
+/// A walk of one to three straight legs. `pts` holds the end of each leg as x, y pairs.
+@derive(Copy)
+pub struct Route {
+    pub legs: u64
+    pub pts: [i64; 6]
+    pub len: i64
+}
+
+pub fn Route.end(r: Route) -> (i64, i64) { (r.pts[r.legs * 2 - 2], r.pts[r.legs * 2 - 1]) }
+
+/// Length of a leg, rounded up so a route never gains distance.
+pub fn span(ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
+    let d2 = clash.geo.dist2(ax, ay, bx, by)
+    let lo: i64 = 0
+    let hi: i64 = 8192
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if mid * mid >= d2 { hi = mid } else { lo = mid + 1 }
+    }
+    lo
+}
+
+priv fn leg_ok(m: Match, u: i32, ax: i64, ay: i64, bx: i64, by: i64, target: i32, avoid: bool) -> bool {
+    if avoid {
+        for i in 0..clash.geo.PIECES {
+            let p = clash.geo.piece(i)
+            if p.kind == clash.geo.CRATER && clash.geo.sweeps(p, ax, ay, bx, by, m.units[u.to_u64()].r()) { return false }
+        }
+    }
+    clear_path(m, u, ax, ay, bx, by, target)
+}
+
+/// Twelve directions, scaled by 1000.
+priv fn dir_x(k: i64) -> i64 {
+    match k % 12 { 0 => 1000, 1 | 11 => 866, 2 | 10 => 500, 3 | 9 => 0, 4 | 8 => -500, 5 | 7 => -866, _ => -1000 }
+}
+
+/// The end of the last leg when it starts at (x, y): the spot itself, or contact with the target.
+priv fn leg_end(m: Match, u: i32, x: i64, y: i64, tx: i64, ty: i64, target: i32) -> (i64, i64) {
+    if target < 0 { (tx, ty) } else { contact(m, u, x, y, target) }
+}
+
+/// Centre and rough radius of obstacle `o`: the four pillars, then the eight units.
+priv fn obstacle(m: Match, u: i32, target: i32, o: i32) -> Option<(i64, i64, i64)> {
+    if o >= 4 {
+        let b = m.units[(o - 4).to_u64()]
+        if o - 4 == u || o - 4 == target || !b.alive() || b.placed == 0 { return .None }
+        return .Some((b.x.to_i64(), b.y.to_i64(), b.r()))
+    }
+    let p = clash.geo.piece(o)
+    let cx: i64 = 0
+    let cy: i64 = 0
+    for c in 0..p.n {
+        cx += p.pts[c * 2].to_i64()
+        cy += p.pts[c * 2 + 1].to_i64()
+    }
+    .Some((cx / 4, cy / 4, 140))
+}
+
+/// Shortest walk found around pillars and bases with at most two bends, whatever its length.
+/// Bends are tried on two rings around every obstacle nearby.
+priv fn detour(m: Match, u: i32, tx: i64, ty: i64, target: i32, max: i64, avoid: bool) -> Option<Route> {
+    let me = m.units[u.to_u64()]
+    let sx = me.x.to_i64()
+    let sy = me.y.to_i64()
+    let wx: [i64; 264] = [0; 264]
+    let wy: [i64; 264] = [0; 264]
+    let from: [i64; 264] = [0; 264]
+    let n: u64 = 0
+    for o: i32 in 0..12 {
+        let .Some(b) = obstacle(m, u, target, o) else { continue }
+        let cx = b.0
+        let cy = b.1
+        let r = b.2
+        let near = max + 500
+        if clash.geo.dist2(sx, sy, cx, cy) > near * near { continue }
+        for k: i64 in 0..24 {
+            let ring = (r + me.r() + 3) * (if k < 12 { 104 } else { 125 }) / 100
+            let x = cx + dir_x(k) * ring / 1000
+            let y = cy + dir_x(k + 9) * ring / 1000
+            if n < 264 && leg_ok(m, u, sx, sy, x, y, -1, avoid) {
+                wx[n] = x
+                wy[n] = y
+                from[n] = span(sx, sy, x, y)
+                n += 1
+            }
+        }
+    }
+    let best: Option<Route> = .None
+    let len: i64 = 1_000_000
+    for i in 0..n {
+        let e = leg_end(m, u, wx[i], wy[i], tx, ty, target)
+        let l = from[i] + span(wx[i], wy[i], e.0, e.1)
+        if l < len && leg_ok(m, u, wx[i], wy[i], e.0, e.1, target, avoid) {
+            len = l
+            best = .Some(Route { legs: 2, pts: [wx[i], wy[i], e.0, e.1, 0, 0], len: l })
+        }
+    }
+    if len <= max { return best }
+    // Then two bends: the second one must see the destination.
+    for o: i32 in 0..12 {
+        let .Some(b) = obstacle(m, u, target, o) else { continue }
+        let cx = b.0
+        let cy = b.1
+        let r = b.2
+        for k: i64 in 0..24 {
+            let ring = (r + me.r() + 3) * (if k < 12 { 104 } else { 125 }) / 100
+            let x = cx + dir_x(k) * ring / 1000
+            let y = cy + dir_x(k + 9) * ring / 1000
+            let e = leg_end(m, u, x, y, tx, ty, target)
+            let tail = span(x, y, e.0, e.1)
+            if span(sx, sy, x, y) + tail >= len || !leg_ok(m, u, x, y, e.0, e.1, target, avoid) { continue }
+            for i in 0..n {
+                let l = from[i] + span(wx[i], wy[i], x, y) + tail
+                if l < len && leg_ok(m, u, wx[i], wy[i], x, y, -1, avoid) {
+                    len = l
+                    best = .Some(Route { legs: 3, pts: [wx[i], wy[i], x, y, e.0, e.1], len: l })
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The walk a move or charge order takes: straight when that is legal, else around what is in the
+/// way, with the whole walk counted against the allowance. Bends avoid craters when they can.
+pub fn route(m: Match, u: i32, op: i32, x: i64, y: i64, target: i32) -> Option<Route> {
+    let me = m.units[u.to_u64()]
+    let max = allowance(me.kind, op)
+    let e = leg_end(m, u, me.x.to_i64(), me.y.to_i64(), x, y, target)
+    if can_move(m, u, op, e.0, e.1, target) {
+        return .Some(Route { legs: 1, pts: [e.0, e.1, 0, 0, 0, 0], len: 0 })
+    }
+    // Too far even in a straight line: no walk can help.
+    if clash.geo.dist2(me.x.to_i64(), me.y.to_i64(), e.0, e.1) > (max + 60) * (max + 60) { return .None }
+    let strider = me.prof().strider == 1
+    if detour(m, u, x, y, target, max, !strider) is .Some(r) && r.len <= max { return .Some(r) }
+    let slow = std.num.min(max, 600)
+    if !strider && detour(m, u, x, y, target, slow, false) is .Some(r) && r.len <= slow { return .Some(r) }
+    .None
+}
+
+/// Whether any leg of the walk touches terrain of this kind.
+pub fn route_touches(m: Match, u: i32, w: Route, kind: i32) -> bool {
+    let at = m
+    for i in 0..w.legs {
+        if touches(at, u, w.pts[i * 2], w.pts[i * 2 + 1], kind) { return true }
+        at.units[u.to_u64()].x = w.pts[i * 2].to_i32()
+        at.units[u.to_u64()].y = w.pts[i * 2 + 1].to_i32()
+    }
+    false
+}
+
 priv fn lerp(a: i64, b: i64, k: i64) -> i64 { a + (b - a) * k / 1024 }
 
-/// The farthest legal point along the straight line towards (tx, ty).
+/// Where the unit gets to when sent towards (tx, ty): there if it can, else as far as it can walk.
 pub fn reach(m: Match, u: i32, op: i32, tx: i64, ty: i64) -> (i64, i64) {
     let me = m.units[u.to_u64()]
     let sx = me.x.to_i64()
     let sy = me.y.to_i64()
+    if route(m, u, op, tx, ty, -1) is .Some(w) { return w.end() }
+    let max = allowance(me.kind, op)
+    if !clear_path(m, u, sx, sy, tx, ty, -1) && detour(m, u, tx, ty, -1, max, me.prof().strider == 0) is .Some(w) {
+        // Walk the detour until the allowance runs out.
+        let left = max - 4
+        let ax = sx
+        let ay = sy
+        for i in 0..w.legs {
+            let bx = w.pts[i * 2]
+            let by = w.pts[i * 2 + 1]
+            let l = span(ax, ay, bx, by)
+            if l >= left {
+                let px = ax + (bx - ax) * left / l
+                let py = ay + (by - ay) * left / l
+                if route(m, u, op, px, py, -1).is_some() { return (px, py) }
+                break
+            }
+            left -= l
+            ax = bx
+            ay = by
+        }
+    }
     let lo: i64 = 0
     let hi: i64 = 1025
     while hi - lo > 1 {
@@ -305,12 +482,10 @@ pub fn reach(m: Match, u: i32, op: i32, tx: i64, ty: i64) -> (i64, i64) {
     (lerp(sx, tx, lo), lerp(sy, ty, lo))
 }
 
-/// Where a charge ends: base contact on the straight line to the target, if the path is legal.
-pub fn charge_point(m: Match, u: i32, t: i32) -> Option<(i64, i64)> {
+/// Base contact with `t` on the straight line from (sx, sy).
+priv fn contact(m: Match, u: i32, sx: i64, sy: i64, t: i32) -> (i64, i64) {
     let me = m.units[u.to_u64()]
     let foe = m.units[t.to_u64()]
-    let sx = me.x.to_i64()
-    let sy = me.y.to_i64()
     let tx = foe.x.to_i64()
     let ty = foe.y.to_i64()
     let gap = me.r() + foe.r()
@@ -320,9 +495,7 @@ pub fn charge_point(m: Match, u: i32, t: i32) -> Option<(i64, i64)> {
         let mid = (lo + hi) / 2
         if clash.geo.dist2(lerp(sx, tx, mid), lerp(sy, ty, mid), tx, ty) >= gap * gap { lo = mid } else { hi = mid }
     }
-    let x = lerp(sx, tx, lo)
-    let y = lerp(sy, ty, lo)
-    if can_move(m, u, OP_CHARGE, x, y, t) { .Some((x, y)) } else { .None }
+    (lerp(sx, tx, lo), lerp(sy, ty, lo))
 }
 
 // ---- shooting ---------------------------------------------------------------------------------
@@ -592,17 +765,20 @@ pub fn apply(mut m: Match, c: Cmd, seed: u64, mut log: Log) -> i32 {
     let dx = me.x.to_i64()
     let dy = me.y.to_i64()
     let cover = false
+    let walk = Route { legs: 1, pts: [dx, dy, 0, 0, 0, 0], len: 0 }
     let shooting = c.target >= 0 && (c.op == OP_HOLD || c.op == OP_ADVANCE)
     if c.op == OP_ADVANCE || c.op == OP_RUSH {
-        if !can_move(m, c.unit, c.op, x, y, -1) { return E_MOVE }
+        let .Some(w) = route(m, c.unit, c.op, x, y, -1) else { return E_MOVE }
+        walk = w
         dx = x
         dy = y
     }
     if c.op == OP_CHARGE {
         if !enemy_ok(m, c.unit, c.target) { return E_TARGET }
-        let .Some(p) = charge_point(m, c.unit, c.target) else { return E_MOVE }
-        dx = p.0
-        dy = p.1
+        let .Some(w) = route(m, c.unit, OP_CHARGE, x, y, c.target) else { return E_MOVE }
+        walk = w
+        dx = w.end().0
+        dy = w.end().1
     } else if shooting {
         if !enemy_ok(m, c.unit, c.target) { return E_TARGET }
         let s = sight(m, c.unit, dx, dy, c.target)
@@ -613,9 +789,14 @@ pub fn apply(mut m: Match, c: Cmd, seed: u64, mut log: Log) -> i32 {
         return E_TARGET
     }
 
-    let acid = touches(m, c.unit, dx, dy, clash.geo.ACID)
+    let acid = route_touches(m, c.unit, walk, clash.geo.ACID)
     m.from_x = me.x
     m.from_y = me.y
+    for i in 0..walk.legs - 1 {
+        m.from_x = walk.pts[i * 2].to_i32()
+        m.from_y = walk.pts[i * 2 + 1].to_i32()
+        log.add(L_STEP, c.unit, m.from_x, m.from_y)
+    }
     m.units[i].x = dx.to_i32()
     m.units[i].y = dy.to_i32()
     if dx != me.x.to_i64() || dy != me.y.to_i64() { log.add(L_MOVE, c.unit, dx.to_i32(), dy.to_i32()) }

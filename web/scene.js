@@ -157,6 +157,7 @@ function line(a, b, mat, w = .13, y = .22) { const m = new T.Mesh(strip, mat), d
 const ringGeo = {}, rg = (r, w) => ringGeo[r + '/' + w] ??= new T.RingGeometry(r - w, r, 96).rotateX(-Math.PI / 2), disc = {}, dg = r => disc[r] ??= new T.CircleGeometry(r, 72).rotateX(-Math.PI / 2);
 function ringAt(p, r, color, w = .1, o = .95, y = .14) { const m = new T.Mesh(rg(r, w), flat(color, o)); m.position.copy(p).setY(y); over.add(m); return m; }
 function fillAt(p, r, color, o) { const m = new T.Mesh(dg(r), flat(color, o)); m.position.copy(p).setY(.06); over.add(m); }
+function walk(at, path, c) { let a = at; for (const q of path) { const b = pos(q); if (a.distanceTo(b) > .05) line(a, b, rayMat(c, true), .2); a = b; } }
 const ghosts = {}; let ghostOn = null, spin = [];
 /** plan: {unit, rings, rays:[{t,sight}], spot:{x,y,rush,ok,locked}, foe} or null */
 function overlay(plan) {
@@ -167,7 +168,8 @@ function overlay(plan) {
   const from = plan.spot ? pos(plan.spot) : at;
   for (const q of plan.rays ?? []) line(from, pos(q.t), rayMat([0x3ddc84, 0xffdc5a, 0xd8344a][q.sight], q.sight === 1, q.sight === 2 ? .3 : .95), q.sight === 2 ? .09 : .15);
   if (plan.foe) { const f = plan.foe; spin.push(ringAt(pos(f), f.r / 100 + .28, 0xff4560, .14)); }
-  if (plan.spot) { const s = plan.spot, c = s.ok === false ? 0xff4560 : s.rush ? 0xf0a530 : SIDE[u.side]; if (u.placed) line(at, from, rayMat(c, true), .2); ringAt(from, r, c, .12); fillAt(from, r, c, .28);
+  if (plan.foe && !plan.spot && plan.path?.length > 1) walk(at, plan.path, 0xf0a530);
+  if (plan.spot) { const s = plan.spot, c = s.ok === false ? 0xff4560 : s.rush ? 0xf0a530 : SIDE[u.side]; if (u.placed) walk(at, plan.path ?? [plan.spot], c); ringAt(from, r, c, .12); fillAt(from, r, c, .28);
     const key = u.kind + '/' + u.side; ghostOn = ghosts[key] ??= (() => { const g = new T.Group(); spots(u.p.models).forEach(([x, z]) => { const m = Minis.make(u.kind, u.side); m.root.position.set(x * r, .05, z * r); m.root.traverse(o => { if (o.isMesh) { o.castShadow = false; o.material = new T.MeshBasicMaterial({ color: SIDE[u.side], transparent: true, opacity: .3, depthWrite: false, blending: T.AdditiveBlending }); } }); g.add(m.root); }); return g; })();
     ghostOn.position.copy(from); ghostOn.rotation.y = u.placed && at.distanceTo(from) > .1 ? Math.atan2(from.x - at.x, from.z - at.z) : u.side ? 0 : Math.PI; scene.add(ghostOn); }
 }

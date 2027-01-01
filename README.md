@@ -1,6 +1,6 @@
 # Grimdark Clash
 
-A small two-player tactical wargame for the browser, inspired by One Page Rules: Grimdark Future. The rules engine is written in [Blood](https://github.com/anomalyco/blood) and compiled to a 31 KB WebAssembly module. Two players share one screen, or play by message: take a turn, send the code, paste the one that comes back. A code holds the armies, a seed and every order, and the engine replays it. It is packed, not encrypted, so it relies on players being fair.
+A small two-player tactical wargame for the browser, inspired by One Page Rules: Grimdark Future. The rules engine is written in [Blood](https://github.com/anomalyco/blood) and compiled to a 42 KB WebAssembly module. Two players share one screen, or play by message: take a turn, send the code, paste the one that comes back. A code holds the armies, a seed and every order, and the engine replays it. It is packed, not encrypted, so it relies on players being fair.
 
 ## Play
 
@@ -35,7 +35,7 @@ Needs Blood 0.0.30.
 
 - 3600 units across 36" makes one unit a hundredth of an inch, not a tenth.
 - Craters give cover and are also difficult ground (at most 6" of movement through them). Otherwise the Spitter Brood's Strider rule would do nothing.
-- Moves and charges are straight lines. Sight runs along the line between base centres.
+- Moves and charges go straight when they can, else around pillars and bases with up to two bends. The whole walk counts against the allowance. Sight runs along the line between base centres.
 - Blast ignores cover, and multiplies hits up to the number of models in the target.
 - Shaken units that strike back fight as if Fatigued.
 - Tactical Aura is a choice on one shot per round, and the Captain cannot use it on itself.
