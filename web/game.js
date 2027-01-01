@@ -342,7 +342,7 @@ for (const s of SIZES) { const l = document.createElement('label'), i = document
 function menu() {
   const r = $('msg'); r.textContent = ''; const s = saved();
   if (s) r.append(btn('Continue my match', () => load(s.code, s.side), true));
-  r.append(btn('New match as Vanguard', () => begin(0, 1, true), !s), btn('New match as Swarm', () => begin(1, 0, true))); paster(r, 'Load code');
+  [['Vanguard against Swarm', 0, 1], ['Swarm against Vanguard', 1, 0], ['Vanguard against Vanguard', 0, 0], ['Swarm against Swarm', 1, 1]].forEach(([t, a, b], i) => r.append(btn(t, () => begin(a, b, true), !s && i === 0))); paster(r, 'Load code');
 }
 menu();
 $('mode').onclick = () => { if (!busy) useBoard(!is3d); };
