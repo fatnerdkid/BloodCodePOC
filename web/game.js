@@ -37,7 +37,16 @@ const odds = (u, at, t, mode, aura) => { k.gc_odds(M, u, at.x, at.y, t, mode, au
 let m, sel = -1, ghost = null, lock = null, foe = -1, aura = true, started = false, busy = false;
 const $ = id => document.getElementById(id);
 await Promise.all([Minis.load(), document.fonts?.load('700 46px "Saira Condensed"').catch(() => {})]);
-const view = createScene($('stage'), terrain, SIDE), cv = view.cv;
+const stage = $('stage'); let view, is3d = false;
+function useBoard(three) {
+  view?.destroy(); is3d = three;
+  if (three) try { view = createScene(stage, terrain, SIDE, () => useBoard(false)); } catch (e) { console.warn('3D unavailable', e); stage.textContent = ''; is3d = false; }
+  if (!is3d) view = createFlat(stage, terrain, SIDE);
+  $('mode').textContent = is3d ? '2D board' : '3D board'; $('reset').hidden = $('top').hidden = !is3d;
+  if (!m) return;
+  for (const u of m.units) if (u.placed && u.hp > 0) view.add(u, name(u.i));
+  if (started) { view.home(); if (!busy) render(); else view.sync(m.units); }
+}
 const name = u => NAMES[m.units[u].kind], who = s => SIDE_NAME[s];
 const clear = () => { ghost = lock = null; foe = -1; aura = true; };
 function pickNext() {
@@ -49,7 +58,7 @@ async function send(op, unit, { x = 0, y = 0, target = -1, aura = 0 } = {}) {
   if (busy) return;
   const before = m, code = k.gc_apply(M, op, unit, x, y, target, aura, seed(), LOG);
   if (code) { say(`That order is not allowed (code ${code}).`); return; }
-  busy = true; view.overlay(null); $('panel').classList.add('wait'); cv.style.cursor = '';
+  busy = true; view.overlay(null); $('panel').classList.add('wait'); stage.style.cursor = '';
   const striking = op === OP_STRIKE, ctx = { op, a: striking ? before.attacker : unit, t: striking ? before.defender : target };
   m = read();
   if (op === 0) view.add(m.units[unit], name(unit));
@@ -69,7 +78,9 @@ function pose() {
 function say(text, big, color) { const d = document.createElement('div'); d.className = 'ev' + (big ? ' big' : ''); d.textContent = text; if (color) d.style.color = color; $('feed').prepend(d); return d; }
 async function report(c) {
   // Copied first: the log lives in wasm memory and playback takes a while.
-  const a = [...i32(LOG, 1024)], n = a[0], P = view.play;
+  const a = [...i32(LOG, 1024)], n = a[0];
+  // A unit can already be gone if the board was swapped mid-fight.
+  const P = new Proxy({}, { get: (_, k) => async (...v) => { if (k === 'capture' || view.has(v[0])) await view.play[k](...v); } });
   let moved = false;
   for (let i = 1; i <= n;) {
     const [len, kind, u, x, y] = a.slice(i, i + 5), faces = a.slice(i + 5, i + len); i += len;
@@ -191,22 +202,22 @@ function plan(p) {
 }
 function deploySpot(p) { const u = m.units[sel], r = u.r, c = (v, a, b) => Math.max(a, Math.min(b, v)); return { x: c(p.x, r, 3600 - r), y: u.side ? c(p.y, r, 1200 - r) : c(p.y, 2400 + r, 3600 - r) }; }
 let down = null, queued = null;
-cv.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId }; });
-cv.addEventListener('pointermove', e => { if (e.pointerType !== 'touch' && !e.buttons) queued = e; });
-cv.addEventListener('pointerleave', () => { queued = null; if (ghost) { ghost = null; if (!busy && started) overlay(); } });
+stage.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId }; });
+stage.addEventListener('pointermove', e => { if (e.pointerType !== 'touch' && !e.buttons) queued = e; });
+stage.addEventListener('pointerleave', () => { queued = null; if (ghost) { ghost = null; if (!busy && started) overlay(); } });
 // One hover update a frame is enough.
 (function hover() {
   requestAnimationFrame(hover); const e = queued; queued = null;
   if (!e || !started || busy || document.body.classList.contains('title')) return;
   const p = view.pick(e), t = p.unit == null ? null : m.units[p.unit];
-  cv.style.cursor = t ? 'pointer' : 'crosshair';
+  stage.style.cursor = t ? 'pointer' : 'crosshair';
   if (sel < 0) return;
   const was = JSON.stringify(ghost);
   if (m.phase === DEPLOY) ghost = p.on ? deploySpot(p) : null;
   else if (m.phase === PLAY && !lock && foe < 0 && !m.units[sel].shaken) ghost = t || !p.on ? null : plan(p);
   if (was !== JSON.stringify(ghost)) overlay();
 })();
-cv.addEventListener('pointerup', e => {
+stage.addEventListener('pointerup', e => {
   // A drag turns the camera; only a clean tap gives an order.
   if (!down || e.pointerId !== down.id || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 7 || e.button > 0) return;
   if (!started || busy || document.body.classList.contains('title')) return;
@@ -222,7 +233,8 @@ $('reset').onclick = () => view.home(); $('top').onclick = () => view.home(.06);
 
 [['Iron Vanguard against Xeno Swarm', 0, 1], ['Xeno Swarm against Iron Vanguard', 1, 0], ['Vanguard civil war', 0, 0], ['Swarm against swarm', 1, 1]]
   .forEach(([t, a, b], i) => $('picks').append(btn(t, () => begin(a, b), i === 0)));
-pose(); $('load').remove();
+$('mode').onclick = () => { if (!busy) useBoard(!is3d); };
+useBoard(!location.hash.includes('flat')); pose(); $('load').remove();
 // Read-only hooks for the browser test.
-window.clash = { state: () => m, busy: () => busy, screen: view.screen };
+window.clash = { state: () => m, busy: () => busy, screen: p => view.screen(p), is3d: () => is3d };
 })().catch(e => { document.getElementById('load').textContent = 'The 3D table could not start. This game needs a browser with WebGL 2. ' + e.message; });

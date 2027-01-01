@@ -23,6 +23,7 @@ Needs Blood 0.0.30.
 | `core/wasm.blood` | Functions exported to JavaScript |
 | `web/game.js` | Input, panels, dice feed and match flow (no rules) |
 | `web/scene.js` | The 3D table: terrain, units, overlays, effects, camera |
+| `web/flat.js` | 2D board, used when 3D draws nothing |
 | `web/minis.js` | The miniatures |
 | `web/models.js`, `web/vendor/` | Bundled CC0 models and three.js, see [CREDITS.md](CREDITS.md) |
 | `tools/three-bundle.js` | Entry for rebuilding `web/vendor/three.js` with esbuild |

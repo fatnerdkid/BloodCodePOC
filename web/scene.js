@@ -1,12 +1,15 @@
 // The 3D battlefield: table, terrain, units, overlays and effects. It knows no rules; game.js tells
 // it what to show. Kernel coordinates (0..3600) map to world inches centred on the table.
-function createScene(host, terrain, SIDE) {
+// onFail is called when the device draws nothing, so game.js can switch to the 2D board.
+function createScene(host, terrain, SIDE, onFail) {
 const T = THREE, V = (x, y, z) => new T.Vector3(x, y, z), wx = x => (x - 1800) / 100;
 const pos = (p, y = 0) => V(wx(p.x), y, wx(p.y));
 const rnd = (a = 1, b = 0) => b + Math.random() * (a - b);
 const SPEED = location.hash.includes('fast') ? 12 : matchMedia('(prefers-reduced-motion:reduce)').matches ? 2.5 : 1;
 const renderer = new T.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-let ratio = Math.min(devicePixelRatio || 1, 1.75), fancy = true;
+let ratio = Math.min(devicePixelRatio || 1, 1.75), 
+  // Bloom needs float render targets, which can come out black on iPads and phones. Skip it there.
+  fancy = !(navigator.maxTouchPoints > 1 && !location.hash.includes('hq')), dead = false;
 renderer.toneMapping = T.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.4;
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFShadowMap;
 host.append(renderer.domElement);
@@ -76,7 +79,7 @@ for (const t of terrain) {
 { const inst = new T.InstancedMesh(new T.DodecahedronGeometry(.14, 0), dark, 260), o = new T.Object3D(); for (let i = 0; i < 260; i++) { o.position.set(sr() * 35.5 - 17.75, .03, sr() * 35.5 - 17.75); o.rotation.set(sr() * 6, sr() * 6, 0); o.scale.setScalar(.3 + sr() * 1.1); o.updateMatrix(); inst.setMatrixAt(i, o.matrix); } inst.receiveShadow = true; scene.add(inst); }
 
 // ---- objectives ----
-const beamMat = c => new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, blending: T.AdditiveBlending, uniforms: { c: { value: new T.Color(c) }, k: { value: 1 } }, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform vec3 c;uniform float k;varying vec2 u;void main(){gl_FragColor=vec4(c*k,pow(1.-u.y,2.2)*.55);}' });
+const beamMat = c => new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, blending: T.AdditiveBlending, uniforms: { c: { value: new T.Color(c) }, k: { value: 1 } }, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform vec3 c;uniform float k;varying vec2 u;void main(){gl_FragColor=vec4(c*k,pow(clamp(1.-u.y,0.,1.),2.2)*.55);}' });
 const markers = [0, 1, 2].map(i => { const g = new T.Group(); g.position.set(-11 + i * 11, 0, 0); const base = new T.Mesh(new T.CylinderGeometry(.55, .7, .25, 6), iron); base.position.y = .12; base.castShadow = true;
   const ringM = new T.Mesh(new T.RingGeometry(2.92, 3, 80).rotateX(-Math.PI / 2), flat(0xffffff, .75)), beam = new T.Mesh(new T.CylinderGeometry(.42, .42, 5, 20, 1, true), beamMat(0xffffff)), gem = new T.Mesh(new T.OctahedronGeometry(.42), new T.MeshStandardMaterial({ color: 0, emissive: 0xffffff, emissiveIntensity: 1.6 }));
   ringM.position.y = .05; beam.position.y = 2.6; gem.position.y = 1.5; g.add(base, ringM, beam, gem); scene.add(g); return { g, ringM, beam, gem, pulse: 0 }; });
@@ -187,7 +190,7 @@ function fit() { const w = host.clientWidth, h = host.clientHeight; if (!w || !h
 rebuild(); fit();
 let last = performance.now(), slow = 0, frames = 0, time = 0;
 function frame(now) {
-  requestAnimationFrame(frame); const raw = (now - last) / 1000, dt = Math.min(.05, raw); last = now; time += dt; fit();
+  if (dead) return; requestAnimationFrame(frame); const raw = (now - last) / 1000, dt = Math.min(.05, raw); last = now; time += dt; fit();
   // Drop bloom, then resolution, on machines that cannot keep up.
   if (raw < .5 && !location.hash.includes('hq')) { frames++; if (raw > .034) slow++; if (frames === 90) { if (slow > 45) { if (fancy) { fancy = false; rebuild(); fit(); } else if (ratio > .8) { ratio = Math.max(.75, ratio * .7); rebuild(); fit(); } } frames = slow = 0; } }
   for (const k of [...tasks]) { k.t += Math.min(raw, .25); const q = Math.min(1, k.t / k.s); k.fn(q); if (q === 1) { tasks.delete(k); k.done(); } }
@@ -199,7 +202,12 @@ function frame(now) {
   markers.forEach((m, i) => { m.gem.rotation.y = time * 1.2 + i; m.pulse = Math.max(0, m.pulse - dt * .8); m.gem.position.y = 1.5 + Math.sin(time * 1.6 + i) * .12; m.gem.scale.setScalar(1 + m.pulse); m.beam.material.uniforms.k.value = .8 + Math.sin(time * 2 + i) * .15 + m.pulse * 3; });
   over.children.forEach(c => { if (c.material.uniforms?.t) c.material.uniforms.t.value = -time * 1.1; }); spin.forEach(m => { const k = 1 + Math.sin(time * 5) * .03; m.scale.set(k, 1, k); });
   ctl.update(dt); composer ? composer.render() : renderer.render(scene, cam);
+  // The table fills the middle of the view, so a black middle means drawing failed.
+  if (++drawn === 15 && blank()) { if (fancy) { fancy = false; rebuild(); fit(); drawn = 0; } else onFail(); }
 }
+let drawn = 0;
+function blank() { const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, px = new Uint8Array(4); let top = 0; gl.bindFramebuffer(gl.FRAMEBUFFER, null); for (let i = 1; i < 6; i++) for (let j = 1; j < 6; j++) { gl.readPixels(w * (.25 + i / 12) | 0, h * (.25 + j / 12) | 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); top = Math.max(top, px[0] + px[1] + px[2]); } return top < 30; }
+cv.addEventListener('webglcontextlost', () => { if (!dead) onFail(); });
 requestAnimationFrame(frame);
 
 // Combat camera: glide in on the two units, then back to wherever the player had the view.
@@ -223,5 +231,6 @@ return { cv, pick, overlay, play, home, portrait, focus, release, screen, setObj
   add: addUnit, has: i => units.has(i),
   sync(list) { for (const u of list) { const v = units.get(u.i); if (!v) continue; if (u.hp <= 0) { scene.remove(v.g); units.delete(u.i); continue; } v.g.position.copy(pos(u)); if (v.hp !== u.hp) setHp(v, u.hp); paintUnit(v, u); } },
   zones(side, on) { zones.forEach((z, s) => { z.visible = on; z.children[0].material.opacity = s === side ? .07 : .02; z.children[1].material.opacity = s === side ? .9 : .25; }); },
-  orbit(on) { ctl.autoRotate = on; } };
+  orbit(on) { ctl.autoRotate = on; },
+  destroy() { dead = true; for (const k of tasks) { k.fn(1); k.done(); } tasks.clear(); ctl.dispose(); cv.remove(); renderer.dispose(); } };
 }
