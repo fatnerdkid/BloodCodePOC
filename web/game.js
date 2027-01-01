@@ -82,11 +82,11 @@ async function load(text, side) {
   let from = by.length; while (from > 0 && by[from - 1] !== net.side) from--;
   k.gc_start(M, g.a, g.b, BigInt(g.seed), LOG); m = read();
   const step = i => { const c = g.log[i], before = m, u = c.op === OP_STRIKE ? m.defender : c.unit; k.gc_apply(M, c.op, u, c.x, c.y, c.target, c.aura, MatchCode.seedFor(g, g.log.slice(0, i + 1)), LOG); m = read(); return context(c.op, u, c.target, before); };
-  open(); busy = true;
+  open(); busy = true; document.body.classList.add('busy');
   for (let i = 0; i < from; i++) step(i);
   for (const u of m.units) if (u.placed && u.hp > 0) view.add(u, name(u.i));
   sel = -1; clear(); ribbon(); view.sync(m.units); view.setObjectives(m.obj); view.overlay(null); view.zones(0, false);
-  try { for (let i = from; i < g.log.length; i++) { const c = step(i); await show(c); ribbon(); view.sync(m.units); } } finally { busy = false; }
+  try { for (let i = from; i < g.log.length; i++) { const c = step(i); await show(c); ribbon(); view.sync(m.units); } } finally { busy = false; document.body.classList.remove('busy'); }
   save(); pickNext(); render(); return '';
 }
 function share(p, row) {
@@ -111,9 +111,9 @@ async function send(op, unit, { x = 0, y = 0, target = -1, aura = 0 } = {}) {
   const code = k.gc_apply(M, op, unit, x, y, target, aura, net ? MatchCode.seedFor(net, [...net.log, cmd]) : seed(), LOG);
   if (code) { say(`That order is not allowed (code ${code}).`); return; }
   if (net) { net.log.push(cmd); save(); }
-  busy = true; view.overlay(null); $('panel').classList.add('wait'); stage.style.cursor = '';
+  busy = true; view.overlay(null); document.body.classList.add('busy'); stage.style.cursor = '';
   m = read();
-  try { await show(context(op, unit, target, before)); } finally { busy = false; $('panel').classList.remove('wait'); pickNext(); render(); }
+  try { await show(context(op, unit, target, before)); } finally { busy = false; document.body.classList.remove('busy'); pickNext(); render(); }
 }
 const context = (op, unit, target, before) => ({ op, unit, a: op === OP_STRIKE ? before.attacker : unit, t: op === OP_STRIKE ? before.defender : target });
 async function show(ctx) {
@@ -173,6 +173,9 @@ async function report(c) {
 function banner(a, b) { const e = $('banner'); e.innerHTML = `<b>${a}</b><span>${b}</span>`; e.classList.remove('on'); void e.offsetWidth; e.classList.add('on'); }
 
 // ---- panel ----
+// The unit bar starts folded on phones, where the board needs the room.
+const small = matchMedia('(max-width:900px),(max-height:560px)'), fold = on => { document.body.classList.toggle('folded', on); $('fold').textContent = on ? 'Show units' : 'Hide units'; $('fold').setAttribute('aria-expanded', !on); };
+$('fold').onclick = () => fold(!document.body.classList.contains('folded')); small.onchange = () => fold(small.matches); fold(small.matches);
 const btn = (label, fn, go) => { const b = document.createElement('button'); b.textContent = label; if (go) b.className = 'go'; b.onclick = fn; return b; };
 const need = n => `${Math.min(6, Math.max(2, n))}+`;
 const oddsText = o => `${o.dice} dice → ${need(o.hit)} hit → ${need(o.save)} save`;
@@ -191,14 +194,14 @@ function panel() {
     row.append(btn('New match', home, true));
     if (net) { t('Send this last code so your opponent sees the ending.'); share(p, row); }
   } else if (m.phase === DEPLOY) {
-    h(`${who(m.active)}: deploy`); t(`Place ${name(sel)} in your glowing zone. Pick another unit in the top bar if you prefer.`);
+    h(`${who(m.active)}: deploy`); t(`Place ${name(sel)} in your glowing zone. Or pick another unit from the unit bar.`);
   } else if (m.phase === STRIKE) {
     const d = m.units[m.defender];
     h(`${who(d.side)}: strike back?`); t(`${name(m.defender)} survived the charge by ${name(m.attacker)}. Fighting back leaves it Fatigued this round.`);
     box('Strike back', odds(m.defender, d, m.attacker, 2));
     row.append(btn('Strike back', () => send(OP_STRIKE, m.defender, { target: m.attacker }), true), btn('Hold back', () => send(OP_STRIKE, m.defender)));
   } else if (sel < 0) {
-    h(`${who(m.active)}'s turn`); t('Pick one of your ready units on the board or in the top bar.');
+    h(`${who(m.active)}'s turn`); t('Pick one of your ready units on the board or in the unit bar.');
   } else {
     const u = m.units[sel], at = lock ?? u; h(name(sel));
     if (u.shaken) { t('Shaken: this unit must spend its activation rallying.'); row.append(btn('Rally', () => send(RALLY, sel), true)); }
@@ -239,18 +242,18 @@ function ribbon() {
     for (const u of m.units.filter(u => u.side === s)) {
       const tags = u.hp <= 0 ? ['Destroyed'] : [m.phase === DEPLOY ? (u.placed ? 'Deployed' : 'Waiting') : u.done ? 'Activated' : 'Ready', u.shaken && 'Shaken', u.fatigued && 'Fatigued'].filter(Boolean);
       const b = btn(NAMES[u.kind], () => choose(u.i)), sm = document.createElement('small'), bar = document.createElement('i'), max = u.p.tough * u.p.models;
-      b.className = `chip${u.i === sel ? ' sel' : ''}${u.hp <= 0 ? ' dead' : u.done ? ' off' : ''}${u.shaken ? ' shk' : ''}`; b.style.setProperty('--c', SIDE[s]);
+      b.dataset.i = u.i; b.className = `chip${u.i === sel ? ' sel' : ''}${u.hp <= 0 ? ' dead' : u.done ? ' off' : ''}${u.shaken ? ' shk' : ''}`; b.style.setProperty('--c', SIDE[s]);
       b.title = `Quality ${u.p.quality}+, Defense ${u.p.defense}+`; bar.innerHTML = Array.from({ length: max }, (_, j) => `<u class="${j < u.hp ? 'on' : ''}"></u>`).join('');
       sm.textContent = `${u.hp}/${max} ${u.p.tough > 1 ? 'wounds' : 'models'} · ${tags.join(', ')}`; b.append(bar, sm); box.append(b);
     }
   }
   const c = s => m.obj.filter(o => o === s).length;
-  $('score').innerHTML = `Round ${m.round} of 4<b><span style="color:${SIDE[0]}">${c(0)}</span> – <span style="color:${SIDE[1]}">${c(1)}</span></b>markers held`;
+  $('score').innerHTML = `Round ${m.round} of 4<b><span style="color:${SIDE[0]}">${c(0)}</span> – <span style="color:${SIDE[1]}">${c(1)}</span></b><small>markers held</small>`;
 }
 function choose(i) {
   const u = m.units[i];
   if (busy || waiting() || u.side !== m.active || u.hp <= 0) return;
-  if (m.phase === DEPLOY ? !u.placed : m.phase === PLAY && !u.done) { clear(); sel = i; render(); }
+  if (m.phase === DEPLOY ? !u.placed : m.phase === PLAY && !u.done) { clear(); sel = i; if (small.matches) fold(true); render(); }
 }
 function render() {
   ribbon(); panel(); view.setObjectives(m.obj); view.sync(m.units); view.zones(m.active, m.phase === DEPLOY); overlay();

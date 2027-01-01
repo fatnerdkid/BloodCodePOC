@@ -8,8 +8,8 @@ function disc(x, y, r, fill, line, w = 10) { g.beginPath(); g.arc(x, y, r, 0, 7)
 function text(t, x, y, px, c) { g.font = `700 ${px}px "Saira Condensed","Arial Narrow",sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'; g.lineWidth = px / 5; g.strokeStyle = '#07080b'; g.strokeText(t, x, y); g.fillStyle = c; g.fillText(t, x, y); }
 function line(a, b, c, w, dash = []) { g.strokeStyle = c; g.lineWidth = w; g.setLineDash(dash); g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke(); g.setLineDash([]); }
 function token(v, x, y, alpha) {
-  const u = v.u, n = u.p.tough > 1 ? u.p.tough : u.p.models, c = SIDE[u.side]; g.globalAlpha = alpha; disc(x, y, u.r - 6, u.side ? '#3d2335' : '#1d3557', c, 12);
-  for (let i = 0; i < n; i++) { const a = -Math.PI / 2 + i / n * Math.PI * 2; disc(x + Math.cos(a) * u.r * .72, y + Math.sin(a) * u.r * .72, n > 6 ? 19 : 22, i < v.hp ? c : '#0b0d12', '#0b0d12', 4); }
+  const u = v.u, n = u.p.tough > 1 ? u.p.tough : u.p.models, c = SIDE[u.side]; g.globalAlpha = alpha; disc(x, y, u.r - 6, u.side ? '#3d2335' : '#1d3557');
+  const a = Math.PI * 2 / n; g.lineWidth = 34; for (let i = 0; i < n; i++) { g.beginPath(); g.arc(x, y, u.r - 19, i * a - Math.PI / 2 + 10 / u.r, (i + 1) * a - Math.PI / 2 - 10 / u.r); g.strokeStyle = i < v.hp ? c : '#3a1218'; g.stroke(); }
   text(v.name.split(' ').pop(), x, y, 74, '#fff'); if (v.state) text(v.state, x, y - u.r - 46, 74, '#ffd95e'); g.globalAlpha = 1;
 }
 const LOOK = [['#8b8880', '#d8d3c4', 'Pillar'], ['#6a5a42', '#c0a070', 'Barricade'], ['#2c2827', '#8a7a6c', 'Crater'], ['#2f7a1b', '#9dff4a', 'Acid']], floats = new Set(), shots = new Set();
@@ -18,7 +18,7 @@ function draw(now) {
   const w = host.clientWidth, h = host.clientHeight, d = Math.min(devicePixelRatio || 1, 2); if (!w || !h) return;
   if (cv.width !== Math.round(w * d) || cv.height !== Math.round(h * d)) { cv.width = Math.round(w * d); cv.height = Math.round(h * d); cv.style.width = w + 'px'; cv.style.height = h + 'px'; }
   // Between the side columns on wide screens; under the unit cards on phones.
-  const wide = w > 600, size = wide ? Math.min(h - 20, w - (w > 900 ? 630 : 320)) : Math.min(w - 12, h - 330); box = { s: size / 3600, x: (w - size) / 2, y: wide ? (h - size) / 2 : 240 };
+  const wide = w > 600, size = wide ? Math.min(h - 20, w - (w > 900 ? 630 : 320)) : Math.min(w - 12, h - 270); box = { s: size / 3600, x: (w - size) / 2, y: wide ? (h - size) / 2 : 110 };
   for (const f of [...fx]) f.run(now);
   g.setTransform(d, 0, 0, d, 0, 0); g.fillStyle = '#07080b'; g.fillRect(0, 0, w, h); const k = box.s * d; g.setTransform(k, 0, 0, k, box.x * d, box.y * d);
   g.fillStyle = '#35363a'; g.fillRect(0, 0, 3600, 3600); g.strokeStyle = '#45464b'; g.lineWidth = 5; for (let i = 300; i < 3600; i += 300) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, 3600); g.moveTo(0, i); g.lineTo(3600, i); g.stroke(); } g.strokeStyle = '#a9803a'; g.lineWidth = 20; g.strokeRect(0, 0, 3600, 3600);

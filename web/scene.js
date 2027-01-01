@@ -123,13 +123,13 @@ const PLAS = { 0: '#8feaff', 1: '#ffb04a', 2: '#ffb04a', 3: '#7ab8ff', 4: '#9dff
 function addUnit(u, name) {
   const r = u.r / 100, g = new T.Group(), base = new T.Mesh(new T.CylinderGeometry(r, r, .1, 48), new T.MeshStandardMaterial({ color: 0x17191e, roughness: .6, metalness: .5 })); base.position.y = .05; base.receiveShadow = true; g.add(base);
   const n = u.p.tough > 1 ? u.p.tough : u.p.models, pips = [];
-  for (let i = 0; i < n; i++) { const a = Math.PI * 2 / n, m = new T.Mesh(new T.RingGeometry(r - .15, r - .01, 12, 1, i * a + .05 + Math.PI / 2, a - .1).rotateX(-Math.PI / 2), new T.MeshBasicMaterial({ color: SIDE[u.side], fog: false })); m.position.y = .115; g.add(m); pips.push(m); }
+  for (let i = 0; i < n; i++) { const a = Math.PI * 2 / n, m = new T.Mesh(new T.RingGeometry(r - .27, r - .02, 12, 1, i * a + Math.PI / 2 + .1 / r, a - .2 / r).rotateX(-Math.PI / 2), new T.MeshBasicMaterial({ color: SIDE[u.side], fog: false })); m.position.y = .115; g.add(m); pips.push(m); }
   const army = new T.Group(); army.position.y = .1; g.add(army); army.rotation.y = u.side ? 0 : Math.PI;
   const minis = spots(u.p.models).map(([x, z]) => { const m = Minis.make(u.kind, u.side); m.root.position.set(x * r, 0, z * r); m.root.rotation.y = u.p.models > 1 ? rnd(.25, -.25) : 0; army.add(m.root); return m; });
   const v = { u, r, g, army, minis, pips, name, hp: u.hp, tag: null, tagKey: '', h: minis[0].height }; g.position.copy(pos(u)); scene.add(g); units.set(u.i, v); return v;
 }
 function paintUnit(v, s) { // s: fresh kernel view of the unit
-  v.pips.forEach((p, i) => { p.material.color.set(i < v.hp ? SIDE[s.side] : 0x2a2d34); if (i < v.hp && s.done) p.material.color.multiplyScalar(.35); });
+  v.pips.forEach((p, i) => { p.material.color.set(i < v.hp ? SIDE[s.side] : 0x3a1218); if (i < v.hp && s.done) p.material.color.multiplyScalar(.5); });
   const st = s.shaken ? ['SHAKEN', '#ffd95e'] : s.fatigued ? ['FATIGUED', '#ff9f7a'] : null, key = v.name + st + s.done; if (key === v.tagKey) return; v.tagKey = key; if (v.tag) free(v.tag);
   v.tag = label([...(st ? [[...st, 42]] : []), [v.name, s.done ? '#a9b4c4' : '#fff', 50]], 1.15); v.tag.center.set(.5, 0); v.tag.position.y = v.h + .35; v.g.add(v.tag);
 }
@@ -177,7 +177,7 @@ function overlay(plan) {
 // ---- camera and picking ----
 const ctl = new T.OrbitControls(cam, cv); Object.assign(ctl, { enableDamping: true, dampingFactor: .09, minDistance: 9, maxDistance: 125, minPolarAngle: .05, maxPolarAngle: 1.35, zoomSpeed: .8, autoRotateSpeed: .5 });
 ctl.addEventListener('change', () => { ctl.target.x = T.MathUtils.clamp(ctl.target.x, -16, 16); ctl.target.z = T.MathUtils.clamp(ctl.target.z, -16, 16); ctl.target.y = 0; });
-function home(tilt = .62) { const need = 20.5 / Math.tan(cam.fov * Math.PI / 360), d = Math.max(need * .98, need / cam.aspect * .92); scene.fog.near = d * 1.15; scene.fog.far = d * 2.8; ctl.target.set(0, 0, 1); cam.position.set(0, Math.cos(tilt) * d, Math.sin(tilt) * d + 1); ctl.update(); }
+function home(tilt = .62) { const need = 20.5 / Math.tan(cam.fov * Math.PI / 360), d = Math.max(need * .98, need / cam.aspect * .92); scene.fog.near = d * 1.15; scene.fog.far = d * 2.8; const z = cam.aspect < .8 ? 5 : 1, x = size[1] < 560 && cam.aspect > 1.3 ? -5 : 0; ctl.target.set(x, 0, z); cam.position.set(x, Math.cos(tilt) * d, Math.sin(tilt) * d + z); ctl.update(); }
 const ray = new T.Raycaster(), plane = new T.Plane(V(0, 1, 0), 0);
 function aim(e) { const b = cv.getBoundingClientRect(); ray.setFromCamera(new T.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), cam); }
 /** What is under the pointer: {unit} or {x, y} in kernel coordinates. */
