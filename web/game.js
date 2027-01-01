@@ -64,29 +64,46 @@ const clear = () => { ghost = lock = null; foe = -1; aura = true; };
 let net = null;
 const actor = () => m.phase === STRIKE ? m.units[m.defender].side : m.active;
 const waiting = () => !!net && m.phase !== OVER && actor() !== net.side;
-const KEY = 'grimdark-clash-match';
-const save = () => { try { if (net) localStorage.setItem(KEY, JSON.stringify({ code: MatchCode.encode(net), side: net.side, sent: net.sent })); } catch {} };
-const saved = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
+// Every match by message is kept in this browser, under its seed:
+// { code, side, sent, name, round, turn: 'you' | 'foe' | 'over', at }.
+const KEY = 'grimdark-clash-matches', OLD = 'grimdark-clash-match'; let kept = {};
+function games() {
+  try {
+    kept = JSON.parse(localStorage.getItem(KEY)) ?? kept;
+    // Before the list there was room for one match only.
+    const o = JSON.parse(localStorage.getItem(OLD)), g = o && MatchCode.decode(o.code);
+    if (g) { kept[g.seed] ??= { ...o, at: Date.now() }; keep(); localStorage.removeItem(OLD); }
+  } catch {}
+  return kept;
+}
+const keep = () => { try { localStorage.setItem(KEY, JSON.stringify(kept)); } catch {} };
+function save() {
+  // A match you have not touched is not worth a row, unless the other side goes first.
+  if (!net || (!net.log.length && !waiting())) return;
+  games()[net.seed] = { code: MatchCode.encode(net), side: net.side, sent: net.sent, name: net.name, round: m.round, turn: m.phase === OVER ? 'over' : waiting() ? 'foe' : 'you', at: Date.now() }; keep();
+}
 /** Loads a code. The reader plays whichever side is due, unless `side` says who they are. */
 async function load(text, side) {
-  const g = MatchCode.decode(text), own = saved();
+  const g = MatchCode.decode(text), own = g && games()[g.seed];
   if (busy) return 'Wait for the move to finish.';
   if (!g) return 'That code is incomplete or not from this game. Copy the whole message and try again.';
-  if (side == null && own && MatchCode.encode(g) === own.code) side = own.side;
   if (net && started && !document.body.classList.contains('title')) {
-    if (g.seed !== net.seed) return 'That code is from a different match.';
+    if (g.seed !== net.seed) return own ? `That code is from ${own.name ? `your match with ${own.name}` : 'another of your matches'}. Open it from Matches.` : 'That code is from a different match. Load it from Matches.';
     if (g.log.length <= net.log.length) return 'That is an old code, or your own. Paste the newest one from your opponent.';
     side = net.side;
+  } else if (own) {
+    if (g.log.length < MatchCode.decode(own.code).log.length) return 'You already have a newer turn of that match. Open it from the list.';
+    side = own.side;
   }
   // Replay on the kernel first, noting who gave each order.
   k.gc_start(M, g.size, g.rules, g.a, g.b, BigInt(g.seed), LOG); m = read(); const by = [];
   for (const [i, c] of g.log.entries()) {
     by.push(actor()); const u = c.op === OP_STRIKE ? m.defender : c.unit;
-    if (k.gc_apply(M, c.op, u, c.x, c.y, c.target, c.aura, MatchCode.seedFor(g, g.log.slice(0, i + 1)), LOG)) { net = null; home(); return 'That code does not replay. Both players need the latest version of the game.'; }
+    if (k.gc_apply(M, c.op, u, c.x, c.y, c.target, c.aura, MatchCode.seedFor(g, g.log.slice(0, i + 1)), LOG)) { if (document.body.classList.contains('title')) { net = null; pose(); } else home(); return 'That code does not replay. Both players need the latest version of the game.'; }
     m = read();
   }
   const last = by.at(-1);
-  net = { ...g, side: side ?? (m.phase === OVER ? 1 - last : actor()), sent: own && MatchCode.encode(g) === own.code ? own.sent : -1 };
+  net = { ...g, side: side ?? (m.phase === OVER ? 1 - last : actor()), sent: own && MatchCode.encode(g) === own.code ? own.sent : -1, name: own?.name };
   // Show the opponent's latest orders with full animation; everything older is set up at once.
   let from = by.length; while (from > 0 && by[from - 1] !== net.side) from--;
   k.gc_start(M, g.size, g.rules, g.a, g.b, BigInt(g.seed), LOG); m = read();
@@ -118,7 +135,7 @@ function paster(box, label) {
 }
 /** One button passes the turn: End turn copies the code, then Next turn reads the reply. */
 function passTurn(p, row) {
-  const sent = net.sent === net.log.length, foe = who(actor()), e = document.createElement('p'), more = document.createElement('details'), sum = document.createElement('summary'); e.className = 'err'; e.setAttribute('role', 'alert');
+  const sent = net.sent === net.log.length, foe = net.name || who(actor()), e = document.createElement('p'), more = document.createElement('details'), sum = document.createElement('summary'); e.className = 'err'; e.setAttribute('role', 'alert');
   const t = document.createElement('p'); t.textContent = sent ? `Code copied. Send it to ${foe}. When you have copied their reply, press Next turn.` : `Press End turn to copy your code, then send it to ${foe}.`;
   sum.textContent = 'Copy or paste by hand'; more.append(sum); share(more); paster(more, 'Load code');
   const b = sent ? btn('Next turn', async () => {
@@ -142,9 +159,9 @@ async function send(op, unit, { x = 0, y = 0, target = -1, aura = 0 } = {}) {
   const before = m, cmd = MatchCode.tidy({ op, unit, x, y, target, aura });
   const code = k.gc_apply(M, op, unit, x, y, target, aura, net ? MatchCode.seedFor(net, [...net.log, cmd]) : seed(), LOG);
   if (code) { say(`That order is not allowed (code ${code}).`); return; }
-  if (net) { net.log.push(cmd); save(); }
+  if (net) net.log.push(cmd);
   busy = true; view.overlay(null); document.body.classList.add('busy'); stage.style.cursor = '';
-  m = read();
+  m = read(); save();
   try { await show(context(op, unit, target, before)); } finally { busy = false; document.body.classList.remove('busy'); pickNext(); render(); }
 }
 const context = (op, unit, target, before) => ({ op, unit, a: op === OP_STRIKE ? before.attacker : unit, t: op === OP_STRIKE ? before.defender : target });
@@ -157,7 +174,7 @@ function begin(a, b, message) {
   net = message ? { size, rules: 1, a, b, seed: crypto.getRandomValues(new Uint32Array(1))[0], log: [], side: 0 } : null;
   k.gc_start(M, size, 1, a, b, net ? BigInt(net.seed) : seed(), LOG); m = read(); open(); save(); report({}); pickNext(); render();
 }
-function home() { document.body.classList.add('title'); pose(); menu(); }
+function home() { net = null; document.body.classList.add('title'); pose(); menu(); }
 function open() {
   started = true; document.body.classList.toggle('big', m.size > 0); if (m.size !== field.size) { field = SIZES[m.size]; build(is3d); }
   view.clear(); view.orbit(false); view.home(); $('feed').textContent = ''; document.body.classList.remove('title');
@@ -218,7 +235,7 @@ function panel() {
   const t = s => { const e = document.createElement('p'); e.textContent = s; p.append(e); };
   const box = (title, o, extra = '') => { const e = document.createElement('div'), b = document.createElement('b'); e.className = 'odds'; b.textContent = `${title}: about ${o.wounds.toFixed(1)} wounds`; e.append(b, oddsText(o) + extra); p.append(e); };
   if (waiting()) {
-    h(net.sent === net.log.length ? `Waiting for ${who(actor())}` : 'Your turn is done'); passTurn(p, row); return;
+    h(net.sent === net.log.length ? `Waiting for ${net.name || who(actor())}` : 'Your turn is done'); passTurn(p, row); return;
   }
   if (m.phase === OVER) {
     h(m.winner === 2 ? 'Draw' : `${who(m.winner)} wins`);
@@ -288,6 +305,7 @@ function choose(i) {
   if (m.phase === DEPLOY ? !u.placed : m.phase === PLAY && !u.done) { clear(); sel = i; if (small.matches) fold(true); render(); }
 }
 function render() {
+  $('list').hidden = !net;
   ribbon(); panel(); view.setObjectives(m.obj); view.sync(m.units); view.zones(m.active, m.phase === DEPLOY); overlay();
 }
 function overlay() {
@@ -339,12 +357,29 @@ $('reset').onclick = () => view.home(); $('top').onclick = () => view.home(.06);
 [['Iron Vanguard against Xeno Swarm', 0, 1], ['Xeno Swarm against Iron Vanguard', 1, 0], ['Vanguard civil war', 0, 0], ['Swarm against swarm', 1, 1]]
   .forEach(([t, a, b], i) => $('picks').append(btn(t, () => begin(a, b), i === 0)));
 for (const s of SIZES) { const l = document.createElement('label'), i = document.createElement('input'), t = document.createElement('span'); i.type = 'radio'; i.name = 'size'; i.value = s.size; i.checked = !s.size; t.innerHTML = `<b>${s.label}</b>${s.per} units each, ${s.board / 100}" board, ${s.marks.length} markers`; l.append(i, t); $('sizes').append(l); }
+/** The saved matches, those waiting for you first. Returns how many there are. */
+function list() {
+  const box = $('games'), all = Object.entries(games()).map(([id, s]) => ({ id, s, g: MatchCode.decode(s.code) })).filter(r => r.g); box.textContent = '';
+  all.sort((a, b) => (b.s.turn === 'you') - (a.s.turn === 'you') || b.s.at - a.s.at);
+  for (const { id, s, g } of all) {
+    const row = document.createElement('div'), nm = document.createElement('input'), info = document.createElement('p'), err = document.createElement('p'), you = s.side ? g.b : g.a, foe = s.side ? g.a : g.b, A = ['Vanguard', 'Swarm'];
+    row.className = 'game'; nm.value = s.name ?? ''; nm.placeholder = "Friend's name"; nm.maxLength = 24; nm.setAttribute('aria-label', 'Who this match is with'); nm.onchange = () => { const t = games()[id]; if (t) { t.name = nm.value.trim(); keep(); } };
+    const when = new Date(s.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }), turn = { you: 'Your turn', foe: s.sent === g.log.length ? 'Waiting for their code' : 'Your code is ready to send', over: 'Finished' }[s.turn];
+    info.textContent = [turn, s.round && `round ${s.round}`, SIZES[g.size].label, `your ${A[you]} against ${A[foe]}`, when].filter(Boolean).join(' · '); err.className = 'err'; err.setAttribute('role', 'alert');
+    const open = btn('Open', async () => { err.textContent = await load(s.code); }, s.turn === 'you'), del = btn('Delete', () => {
+      if (del.textContent === 'Delete') { del.textContent = 'Delete for good?'; setTimeout(() => { del.textContent = 'Delete'; }, 4000); return; }
+      delete games()[id]; keep(); menu();
+    });
+    row.append(nm, open, del, info, err); box.append(row);
+  }
+  $('gh').hidden = !all.length; return all.length;
+}
 function menu() {
-  const r = $('msg'); r.textContent = ''; const s = saved();
-  if (s) r.append(btn('Continue my match', () => load(s.code, s.side), true));
-  [['Vanguard against Swarm', 0, 1], ['Swarm against Vanguard', 1, 0], ['Vanguard against Vanguard', 0, 0], ['Swarm against Swarm', 1, 1]].forEach(([t, a, b], i) => r.append(btn(t, () => begin(a, b, true), !s && i === 0))); paster(r, 'Load code');
+  const r = $('msg'), any = list(); r.textContent = '';
+  [['Vanguard against Swarm', 0, 1], ['Swarm against Vanguard', 1, 0], ['Vanguard against Vanguard', 0, 0], ['Swarm against Swarm', 1, 1]].forEach(([t, a, b], i) => r.append(btn(t, () => begin(a, b, true), !any && i === 0))); paster(r, 'Load code');
 }
 menu();
+$('list').onclick = () => { if (!busy) home(); };
 $('mode').onclick = () => { if (!busy) useBoard(!is3d); };
 useBoard(!location.hash.includes('flat')); pose(); $('load').remove();
 // Read-only hooks for the browser test.
