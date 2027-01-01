@@ -65,7 +65,7 @@ let net = null;
 const actor = () => m.phase === STRIKE ? m.units[m.defender].side : m.active;
 const waiting = () => !!net && m.phase !== OVER && actor() !== net.side;
 const KEY = 'grimdark-clash-match';
-const save = () => { try { if (net) localStorage.setItem(KEY, JSON.stringify({ code: MatchCode.encode(net), side: net.side })); } catch {} };
+const save = () => { try { if (net) localStorage.setItem(KEY, JSON.stringify({ code: MatchCode.encode(net), side: net.side, sent: net.sent })); } catch {} };
 const saved = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
 /** Loads a code. The reader plays whichever side is due, unless `side` says who they are. */
 async function load(text, side) {
@@ -86,7 +86,7 @@ async function load(text, side) {
     m = read();
   }
   const last = by.at(-1);
-  net = { ...g, side: side ?? (m.phase === OVER ? 1 - last : actor()) };
+  net = { ...g, side: side ?? (m.phase === OVER ? 1 - last : actor()), sent: own && MatchCode.encode(g) === own.code ? own.sent : -1 };
   // Show the opponent's latest orders with full animation; everything older is set up at once.
   let from = by.length; while (from > 0 && by[from - 1] !== net.side) from--;
   k.gc_start(M, g.size, g.a, g.b, BigInt(g.seed), LOG); m = read();
@@ -98,14 +98,37 @@ async function load(text, side) {
   try { for (let i = from; i < g.log.length; i++) { const c = step(i); await show(c); ribbon(); view.sync(m.units); } } finally { busy = false; document.body.classList.remove('busy'); }
   save(); pickNext(); render(); return '';
 }
-function share(p, row) {
-  const t = document.createElement('textarea'), code = MatchCode.encode(net); t.readOnly = true; t.id = 'code'; t.value = code; t.rows = 3; t.setAttribute('aria-label', 'Match code'); t.onclick = () => t.select(); p.append(t);
-  const b = btn('Copy code', async () => { try { await navigator.clipboard.writeText(code); } catch { t.focus(); t.setSelectionRange(0, 9999); document.execCommand('copy'); } b.textContent = 'Copied'; }, true); row.append(b);
+/** Copies text. Call it straight from a tap: browsers only allow it then. */
+async function copy(text) {
+  const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;top:0;opacity:0;font-size:16px'; document.body.append(t); t.focus(); t.setSelectionRange(0, text.length);
+  let ok = false; try { ok = document.execCommand('copy'); } catch {} t.remove();
+  try { await navigator.clipboard.writeText(text); ok = true; } catch {} return ok;
+}
+/** The clipboard's text, or null where the browser does not let the game read it. */
+const paste = async () => { try { return await navigator.clipboard.readText(); } catch { return null; } };
+const NO_READ = 'The game cannot read your clipboard here. Paste the code into the box instead.';
+const shake = b => { b.classList.remove('shake'); void b.offsetWidth; b.classList.add('shake'); };
+function share(p) {
+  const t = document.createElement('textarea'); t.readOnly = true; t.id = 'code'; t.value = MatchCode.encode(net); t.rows = 2; t.setAttribute('aria-label', 'Match code'); t.onclick = () => t.select(); p.append(t);
 }
 function paster(box, label) {
   const i = document.createElement('textarea'), e = document.createElement('p'); i.id = 'paste'; i.rows = 2; i.placeholder = 'Paste the code here'; i.setAttribute('aria-label', 'Code from your opponent'); i.autocapitalize = 'off'; i.spellcheck = false; e.className = 'err'; e.setAttribute('role', 'alert');
-  const go = async () => { e.textContent = await load(i.value); }; i.oninput = () => { if (MatchCode.decode(i.value)) go(); };
-  box.append(i, btn(label, go), e);
+  const go = async () => { const text = i.value.trim() || await paste(); e.textContent = text == null ? NO_READ : await load(text); if (e.textContent) shake(b); }, b = btn(label, go); i.oninput = () => { if (MatchCode.decode(i.value)) go(); };
+  box.append(i, b, e);
+}
+/** One button passes the turn: End turn copies the code, then Next turn reads the reply. */
+function passTurn(p, row) {
+  const sent = net.sent === net.log.length, foe = who(actor()), e = document.createElement('p'), more = document.createElement('details'), sum = document.createElement('summary'); e.className = 'err'; e.setAttribute('role', 'alert');
+  const t = document.createElement('p'); t.textContent = sent ? `Code copied. Send it to ${foe}. When you have copied their reply, press Next turn.` : `Press End turn to copy your code, then send it to ${foe}.`;
+  sum.textContent = 'Copy or paste by hand'; more.append(sum); share(more); paster(more, 'Load code');
+  const b = sent ? btn('Next turn', async () => {
+    const text = await paste(), why = text == null ? NO_READ : await load(text);
+    if (why) { e.textContent = why; shake(b); if (text == null) more.open = true; }
+  }, true) : btn('End turn', async () => {
+    const at = net; if (await copy(MatchCode.encode(net))) { if (net === at) { net.sent = net.log.length; save(); render(); } }
+    else { e.textContent = 'The game cannot copy here. Select the code below and copy it.'; shake(b); more.open = true; at.sent = at.log.length; save(); }
+  }, true);
+  b.id = 'pass'; row.append(b); p.append(t, row, e, more);
 }
 
 function pickNext() {
@@ -195,14 +218,13 @@ function panel() {
   const t = s => { const e = document.createElement('p'); e.textContent = s; p.append(e); };
   const box = (title, o, extra = '') => { const e = document.createElement('div'), b = document.createElement('b'); e.className = 'odds'; b.textContent = `${title}: about ${o.wounds.toFixed(1)} wounds`; e.append(b, oddsText(o) + extra); p.append(e); };
   if (waiting()) {
-    h(`Waiting for ${who(actor())}`); t('Copy this code and send it to your opponent. When they reply, paste their code below.');
-    share(p, row); p.append(row); paster(p, 'Load reply'); return;
+    h(net.sent === net.log.length ? `Waiting for ${who(actor())}` : 'Your turn is done'); passTurn(p, row); return;
   }
   if (m.phase === OVER) {
     h(m.winner === 2 ? 'Draw' : `${who(m.winner)} wins`);
     t(`Markers held: ${who(0)} ${m.obj.filter(o => o === 0).length}, ${who(1)} ${m.obj.filter(o => o === 1).length}.`);
     row.append(btn('New match', home, true));
-    if (net) { t('Send this last code so your opponent sees the ending.'); share(p, row); }
+    if (net) { const b = btn('Copy last code', async () => { b.textContent = await copy(MatchCode.encode(net)) ? 'Copied' : 'Select the code to copy'; }); t('Send this last code so your opponent sees the ending.'); share(p); row.append(b); }
   } else if (m.phase === DEPLOY) {
     h(`${who(m.active)}: deploy`); t(`Place ${name(sel)} in your glowing zone. Or pick another unit from the unit bar.`);
   } else if (m.phase === STRIKE) {
