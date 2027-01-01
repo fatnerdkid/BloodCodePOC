@@ -49,24 +49,84 @@ function useBoard(three) {
 }
 const name = u => NAMES[m.units[u].kind], who = s => SIDE_NAME[s];
 const clear = () => { ghost = lock = null; foe = -1; aura = true; };
+// ---- play by message ----
+// net: { a, b, seed, log, side } while playing by code, else null.
+let net = null;
+const actor = () => m.phase === STRIKE ? m.units[m.defender].side : m.active;
+const waiting = () => !!net && m.phase !== OVER && actor() !== net.side;
+const KEY = 'grimdark-clash-match';
+const save = () => { try { if (net) localStorage.setItem(KEY, JSON.stringify({ code: MatchCode.encode(net), side: net.side })); } catch {} };
+const saved = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
+/** Loads a code. The reader plays whichever side is due, unless `side` says who they are. */
+async function load(text, side) {
+  const g = MatchCode.decode(text), own = saved();
+  if (busy) return 'Wait for the move to finish.';
+  if (!g) return 'That code is incomplete or not from this game. Copy the whole message and try again.';
+  if (side == null && own && MatchCode.encode(g) === own.code) side = own.side;
+  if (net && started && !document.body.classList.contains('title')) {
+    if (g.seed !== net.seed) return 'That code is from a different match.';
+    if (g.log.length <= net.log.length) return 'That is an old code, or your own. Paste the newest one from your opponent.';
+    side = net.side;
+  }
+  // Replay on the kernel first, noting who gave each order.
+  k.gc_start(M, g.a, g.b, BigInt(g.seed), LOG); m = read(); const by = [];
+  for (const [i, c] of g.log.entries()) {
+    by.push(actor()); const u = c.op === OP_STRIKE ? m.defender : c.unit;
+    if (k.gc_apply(M, c.op, u, c.x, c.y, c.target, c.aura, MatchCode.seedFor(g, g.log.slice(0, i + 1)), LOG)) { net = null; home(); return 'That code does not replay. Both players need the latest version of the game.'; }
+    m = read();
+  }
+  const last = by.at(-1);
+  net = { ...g, side: side ?? (m.phase === OVER ? 1 - last : actor()) };
+  // Show the opponent's latest orders with full animation; everything older is set up at once.
+  let from = by.length; while (from > 0 && by[from - 1] !== net.side) from--;
+  k.gc_start(M, g.a, g.b, BigInt(g.seed), LOG); m = read();
+  const step = i => { const c = g.log[i], before = m, u = c.op === OP_STRIKE ? m.defender : c.unit; k.gc_apply(M, c.op, u, c.x, c.y, c.target, c.aura, MatchCode.seedFor(g, g.log.slice(0, i + 1)), LOG); m = read(); return context(c.op, u, c.target, before); };
+  open(); busy = true;
+  for (let i = 0; i < from; i++) step(i);
+  for (const u of m.units) if (u.placed && u.hp > 0) view.add(u, name(u.i));
+  sel = -1; clear(); ribbon(); view.sync(m.units); view.setObjectives(m.obj); view.overlay(null); view.zones(0, false);
+  try { for (let i = from; i < g.log.length; i++) { const c = step(i); await show(c); ribbon(); view.sync(m.units); } } finally { busy = false; }
+  save(); pickNext(); render(); return '';
+}
+function share(p, row) {
+  const t = document.createElement('textarea'), code = MatchCode.encode(net); t.readOnly = true; t.id = 'code'; t.value = code; t.rows = 3; t.setAttribute('aria-label', 'Match code'); t.onclick = () => t.select(); p.append(t);
+  const b = btn('Copy code', async () => { try { await navigator.clipboard.writeText(code); } catch { t.focus(); t.setSelectionRange(0, 9999); document.execCommand('copy'); } b.textContent = 'Copied'; }, true); row.append(b);
+}
+function paster(box, label) {
+  const i = document.createElement('textarea'), e = document.createElement('p'); i.id = 'paste'; i.rows = 2; i.placeholder = 'Paste the code here'; i.setAttribute('aria-label', 'Code from your opponent'); i.autocapitalize = 'off'; i.spellcheck = false; e.className = 'err'; e.setAttribute('role', 'alert');
+  const go = async () => { e.textContent = await load(i.value); }; i.oninput = () => { if (MatchCode.decode(i.value)) go(); };
+  box.append(i, btn(label, go), e);
+}
+
 function pickNext() {
   clear();
+  if (waiting()) { sel = -1; return; }
   const free = m.units.filter(u => u.side === m.active && (m.phase === DEPLOY ? !u.placed : u.hp > 0 && !u.done));
   sel = m.phase === DEPLOY && free.length ? free[0].i : -1;
 }
 async function send(op, unit, { x = 0, y = 0, target = -1, aura = 0 } = {}) {
   if (busy) return;
-  const before = m, code = k.gc_apply(M, op, unit, x, y, target, aura, seed(), LOG);
+  const before = m, cmd = MatchCode.tidy({ op, unit, x, y, target, aura });
+  const code = k.gc_apply(M, op, unit, x, y, target, aura, net ? MatchCode.seedFor(net, [...net.log, cmd]) : seed(), LOG);
   if (code) { say(`That order is not allowed (code ${code}).`); return; }
+  if (net) { net.log.push(cmd); save(); }
   busy = true; view.overlay(null); $('panel').classList.add('wait'); stage.style.cursor = '';
-  const striking = op === OP_STRIKE, ctx = { op, a: striking ? before.attacker : unit, t: striking ? before.defender : target };
   m = read();
-  if (op === 0) view.add(m.units[unit], name(unit));
-  try { if (ctx.t >= 0) await view.focus(ctx.a, ctx.t); await report(ctx); await view.release(); } finally { busy = false; $('panel').classList.remove('wait'); pickNext(); render(); }
+  try { await show(context(op, unit, target, before)); } finally { busy = false; $('panel').classList.remove('wait'); pickNext(); render(); }
 }
-function begin(a, b) {
-  k.gc_start(M, a, b, seed(), LOG); m = read(); started = true;
-  view.clear(); view.orbit(false); view.home(); $('feed').textContent = ''; document.body.classList.remove('title'); report({}); pickNext(); render();
+const context = (op, unit, target, before) => ({ op, unit, a: op === OP_STRIKE ? before.attacker : unit, t: op === OP_STRIKE ? before.defender : target });
+async function show(ctx) {
+  if (ctx.op === 0) view.add(m.units[ctx.unit], name(ctx.unit));
+  if (ctx.t >= 0) await view.focus(ctx.a, ctx.t); await report(ctx); await view.release();
+}
+function begin(a, b, message) {
+  net = message ? { a, b, seed: crypto.getRandomValues(new Uint32Array(1))[0], log: [], side: 0 } : null;
+  k.gc_start(M, a, b, net ? BigInt(net.seed) : seed(), LOG); m = read(); open(); save(); report({}); pickNext(); render();
+}
+function home() { document.body.classList.add('title'); pose(); menu(); }
+function open() {
+  started = true;
+  view.clear(); view.orbit(false); view.home(); $('feed').textContent = ''; document.body.classList.remove('title');
 }
 // The title screen shows both armies drawn up for battle.
 function pose() {
@@ -119,10 +179,15 @@ function panel() {
   const h = t => { const e = document.createElement('h2'); e.textContent = t; e.style.color = SIDE[m.phase === STRIKE ? m.units[m.defender].side : m.active]; p.append(e); };
   const t = s => { const e = document.createElement('p'); e.textContent = s; p.append(e); };
   const box = (title, o, extra = '') => { const e = document.createElement('div'), b = document.createElement('b'); e.className = 'odds'; b.textContent = `${title}: about ${o.wounds.toFixed(1)} wounds`; e.append(b, oddsText(o) + extra); p.append(e); };
+  if (waiting()) {
+    h(`Waiting for ${who(actor())}`); t('Copy this code and send it to your opponent. When they reply, paste their code below.');
+    share(p, row); p.append(row); paster(p, 'Load reply'); return;
+  }
   if (m.phase === OVER) {
     h(m.winner === 2 ? 'Draw' : `${who(m.winner)} wins`);
     t(`Markers held: ${who(0)} ${m.obj.filter(o => o === 0).length}, ${who(1)} ${m.obj.filter(o => o === 1).length}.`);
-    row.append(btn('New match', () => { document.body.classList.add('title'); pose(); }, true));
+    row.append(btn('New match', home, true));
+    if (net) { t('Send this last code so your opponent sees the ending.'); share(p, row); }
   } else if (m.phase === DEPLOY) {
     h(`${who(m.active)}: deploy`); t(`Place ${name(sel)} in your glowing zone. Pick another unit in the top bar if you prefer.`);
   } else if (m.phase === STRIKE) {
@@ -182,7 +247,7 @@ function ribbon() {
 }
 function choose(i) {
   const u = m.units[i];
-  if (busy || u.side !== m.active || u.hp <= 0) return;
+  if (busy || waiting() || u.side !== m.active || u.hp <= 0) return;
   if (m.phase === DEPLOY ? !u.placed : m.phase === PLAY && !u.done) { clear(); sel = i; render(); }
 }
 function render() {
@@ -208,7 +273,7 @@ stage.addEventListener('pointerleave', () => { queued = null; if (ghost) { ghost
 // One hover update a frame is enough.
 (function hover() {
   requestAnimationFrame(hover); const e = queued; queued = null;
-  if (!e || !started || busy || document.body.classList.contains('title')) return;
+  if (!e || !started || busy || waiting() || document.body.classList.contains('title')) return;
   const p = view.pick(e), t = p.unit == null ? null : m.units[p.unit];
   stage.style.cursor = t ? 'pointer' : 'crosshair';
   if (sel < 0) return;
@@ -220,7 +285,7 @@ stage.addEventListener('pointerleave', () => { queued = null; if (ghost) { ghost
 stage.addEventListener('pointerup', e => {
   // A drag turns the camera; only a clean tap gives an order.
   if (!down || e.pointerId !== down.id || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 7 || e.button > 0) return;
-  if (!started || busy || document.body.classList.contains('title')) return;
+  if (!started || busy || waiting() || document.body.classList.contains('title')) return;
   const p = view.pick(e), u = p.unit == null ? null : m.units[p.unit];
   if (m.phase === DEPLOY) { const s = deploySpot(p); if (sel >= 0 && p.on && k.gc_can_deploy(M, sel, s.x, s.y)) send(0, sel, s); return; }
   if (m.phase !== PLAY) return;
@@ -233,6 +298,12 @@ $('reset').onclick = () => view.home(); $('top').onclick = () => view.home(.06);
 
 [['Iron Vanguard against Xeno Swarm', 0, 1], ['Xeno Swarm against Iron Vanguard', 1, 0], ['Vanguard civil war', 0, 0], ['Swarm against swarm', 1, 1]]
   .forEach(([t, a, b], i) => $('picks').append(btn(t, () => begin(a, b), i === 0)));
+function menu() {
+  const r = $('msg'); r.textContent = ''; const s = saved();
+  if (s) r.append(btn('Continue my match', () => load(s.code, s.side), true));
+  r.append(btn('New match as Vanguard', () => begin(0, 1, true), !s), btn('New match as Swarm', () => begin(1, 0, true))); paster(r, 'Load code');
+}
+menu();
 $('mode').onclick = () => { if (!busy) useBoard(!is3d); };
 useBoard(!location.hash.includes('flat')); pose(); $('load').remove();
 // Read-only hooks for the browser test.

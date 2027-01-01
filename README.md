@@ -1,6 +1,6 @@
 # Grimdark Clash
 
-A small two-player tactical wargame for the browser, inspired by One Page Rules: Grimdark Future. The rules engine is written in [Blood](https://github.com/anomalyco/blood) and compiled to a 31 KB WebAssembly module. This first version is local hotseat: two players share one screen, with a 3D table and miniatures.
+A small two-player tactical wargame for the browser, inspired by One Page Rules: Grimdark Future. The rules engine is written in [Blood](https://github.com/anomalyco/blood) and compiled to a 31 KB WebAssembly module. Two players share one screen, or play by message: take a turn, send the code, paste the one that comes back. A code holds the armies, a seed and every order, and the engine replays it. It is packed, not encrypted, so it relies on players being fair.
 
 ## Play
 
@@ -23,6 +23,7 @@ Needs Blood 0.0.30.
 | `core/wasm.blood` | Functions exported to JavaScript |
 | `web/game.js` | Input, panels, dice feed and match flow (no rules) |
 | `web/scene.js` | The 3D table: terrain, units, overlays, effects, camera |
+| `web/code.js` | Play by message: packs a match into a short code |
 | `web/flat.js` | 2D board, used when 3D draws nothing |
 | `web/minis.js` | The miniatures |
 | `web/models.js`, `web/vendor/` | Bundled CC0 models and three.js, see [CREDITS.md](CREDITS.md) |
