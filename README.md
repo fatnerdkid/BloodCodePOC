@@ -35,7 +35,7 @@ Needs Blood 0.0.30.
 
 - 3600 units across 36" makes one unit a hundredth of an inch, not a tenth.
 - Three sizes: Skirmish (36", 4 units a side, 3 markers), Battle (48", 6 units, 5 markers), War (60", 8 units, 5 markers). Each side deploys in its own third of the board.
-- Skirmish codes start with `GC1`, the original format. Bigger sizes use `GC2`, which carries the size and wider fields.
+- Skirmish codes start with `GC1`, the original format. `GC2` adds the size and wider fields. New matches use `GC3`, which also marks the rule that units may walk through friends; older codes replay under the old rule.
 - Craters give cover and are also difficult ground (at most 6" of movement through them). Otherwise the Spitter Brood's Strider rule would do nothing.
 - Moves and charges go straight when they can, else around pillars and bases with up to two bends. The whole walk counts against the allowance. Sight runs along the line between base centres.
 - Blast ignores cover, and multiplies hits up to the number of models in the target.

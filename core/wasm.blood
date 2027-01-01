@@ -2,8 +2,8 @@
 namespace clash.wasm
 
 @export("gc_start")
-pub fn gc_start(mut m: clash.sim.Match, size: i32, army0: i32, army1: i32, seed: u64, mut log: clash.sim.Log) {
-    m = clash.sim.start(size, army0, army1, seed, mut log)
+pub fn gc_start(mut m: clash.sim.Match, size: i32, rules: i32, army0: i32, army1: i32, seed: u64, mut log: clash.sim.Log) {
+    m = clash.sim.start(size, rules, army0, army1, seed, mut log)
 }
 
 @export("gc_apply")

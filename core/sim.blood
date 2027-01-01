@@ -85,6 +85,8 @@ pub struct Match {
     pub objectives: [i32; 5]
     /// Battle size, 0 to 2: sets the board and the units a side.
     pub size: i32
+    /// 0 for matches begun before friends could be walked through, else 1.
+    pub rules: i32
     /// Side 0 fills the first `per()` slots, side 1 the next; the rest stay blank.
     pub units: [Unit; 16]
 }
@@ -213,11 +215,11 @@ priv fn roll(mut l: Log, mut d: Dice, unit: i32, kind: i32, n: i32, need: i32) -
 // ---- setup ------------------------------------------------------------------------------------
 
 /// A fresh match. Army 0 is Iron Vanguard, army 1 is Xeno Swarm; mirrors are allowed.
-pub fn start(size: i32, army0: i32, army1: i32, seed: u64, mut log: Log) -> Match {
+pub fn start(size: i32, rules: i32, army0: i32, army1: i32, seed: u64, mut log: Log) -> Match {
     let blank = Unit { kind: 0, x: 0, y: 0, hp: 0, placed: 0, done: 0, shaken: 0, fatigued: 0 }
     let m = Match {
         phase: DEPLOY, round: 1, active: 0, finisher: -1, winner: -1, attacker: -1, defender: -1, dealt: 0,
-        from_x: 0, from_y: 0, aura_used: [0, 0], objectives: [-1; 5], size,
+        from_x: 0, from_y: 0, aura_used: [0, 0], objectives: [-1; 5], size, rules,
         units: [blank; 16],
     }
     for i: i32 in 0..m.count() {
@@ -250,7 +252,8 @@ pub fn start(size: i32, army0: i32, army1: i32, seed: u64, mut log: Log) -> Matc
 // ---- movement ---------------------------------------------------------------------------------
 
 /// Whether `u` swept from its position to (x, y) stays on the board and clear of pillars and bases.
-priv fn clear_path(m: Match, u: i32, ax: i64, ay: i64, x: i64, y: i64, ignore: i32) -> bool {
+/// It may walk through its own side, but when `stop` is set it must not end on a friend.
+priv fn clear_path(m: Match, u: i32, ax: i64, ay: i64, x: i64, y: i64, ignore: i32, stop: bool) -> bool {
     let r = m.units[u.to_u64()].r()
     if x < r || y < r || x > clash.geo.board(m.size) - r || y > clash.geo.board(m.size) - r { return false }
     for i in 0..clash.geo.pieces(m.size) {
@@ -260,6 +263,10 @@ priv fn clear_path(m: Match, u: i32, ax: i64, ay: i64, x: i64, y: i64, ignore: i
     for i: i32 in 0..m.count() {
         let o = m.units[i.to_u64()]
         if i != u && i != ignore && o.alive() && o.placed == 1 {
+            if m.rules == 1 && m.side_of(i) == m.side_of(u) {
+                if stop && clash.geo.near(o.x.to_i64(), o.y.to_i64(), x, y, x, y, r + o.r()) { return false }
+                continue
+            }
             if clash.geo.near(o.x.to_i64(), o.y.to_i64(), ax, ay, x, y, r + o.r()) { return false }
         }
     }
@@ -281,13 +288,15 @@ pub fn allowance(k: i32, op: i32) -> i64 {
     if op == OP_ADVANCE { p.advance.to_i64() } else if op == OP_RUSH || op == OP_CHARGE { p.rush.to_i64() } else { 0 }
 }
 
-pub fn can_move(m: Match, u: i32, op: i32, x: i64, y: i64, ignore: i32) -> bool {
+pub fn can_move(m: Match, u: i32, op: i32, x: i64, y: i64, ignore: i32) -> bool { can_walk(m, u, op, x, y, ignore, true) }
+
+priv fn can_walk(m: Match, u: i32, op: i32, x: i64, y: i64, ignore: i32, stop: bool) -> bool {
     let me = m.units[u.to_u64()]
     let d2 = clash.geo.dist2(me.x.to_i64(), me.y.to_i64(), x, y)
     let max = allowance(me.kind, op)
     if d2 > max * max { return false }
     if d2 > 600 * 600 && me.prof().strider == 0 && touches(m, u, x, y, clash.geo.CRATER) { return false }
-    clear_path(m, u, me.x.to_i64(), me.y.to_i64(), x, y, ignore)
+    clear_path(m, u, me.x.to_i64(), me.y.to_i64(), x, y, ignore, stop)
 }
 
 /// Whether (x, y) is a legal deployment spot: side 0 holds the bottom third, side 1 the top.
@@ -295,7 +304,7 @@ pub fn can_deploy(m: Match, u: i32, x: i64, y: i64) -> bool {
     let r = m.units[u.to_u64()].r()
     if m.side_of(u) == 0 && y - r < clash.geo.board(m.size) * 2 / 3 { return false }
     if m.side_of(u) == 1 && y + r > clash.geo.board(m.size) / 3 { return false }
-    clear_path(m, u, x, y, x, y, -1)
+    clear_path(m, u, x, y, x, y, -1, true)
 }
 
 /// A walk of one to three straight legs. `pts` holds the end of each leg as x, y pairs.
@@ -320,14 +329,14 @@ pub fn span(ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
     lo
 }
 
-priv fn leg_ok(m: Match, u: i32, ax: i64, ay: i64, bx: i64, by: i64, target: i32, avoid: bool) -> bool {
+priv fn leg_ok(m: Match, u: i32, ax: i64, ay: i64, bx: i64, by: i64, target: i32, avoid: bool, stop: bool) -> bool {
     if avoid {
         for i in 0..clash.geo.pieces(m.size) {
             let p = clash.geo.piece(m.size, i)
             if p.kind == clash.geo.CRATER && clash.geo.sweeps(p, ax, ay, bx, by, m.units[u.to_u64()].r()) { return false }
         }
     }
-    clear_path(m, u, ax, ay, bx, by, target)
+    clear_path(m, u, ax, ay, bx, by, target, stop)
 }
 
 /// Twelve directions, scaled by 1000.
@@ -346,6 +355,8 @@ priv fn obstacle(m: Match, u: i32, target: i32, o: i32) -> Option<(i64, i64, i64
     if o >= first {
         let b = m.units[(o - first).to_u64()]
         if o - first == u || o - first == target || !b.alive() || b.placed == 0 { return .None }
+        // Friends are walked through; only a charge needs them, as spots to come in beside.
+        if m.rules == 1 && target < 0 && m.side_of(o - first) == m.side_of(u) { return .None }
         return .Some((b.x.to_i64(), b.y.to_i64(), b.r()))
     }
     let p = clash.geo.piece(m.size, o)
@@ -379,7 +390,7 @@ priv fn detour(m: Match, u: i32, tx: i64, ty: i64, target: i32, max: i64, avoid:
             let ring = (r + me.r() + 3) * (if k < 12 { 104 } else { 125 }) / 100
             let x = cx + dir_x(k) * ring / 1000
             let y = cy + dir_x(k + 9) * ring / 1000
-            if n < 264 && leg_ok(m, u, sx, sy, x, y, -1, avoid) {
+            if n < 264 && leg_ok(m, u, sx, sy, x, y, -1, avoid, false) {
                 wx[n] = x
                 wy[n] = y
                 from[n] = span(sx, sy, x, y)
@@ -392,7 +403,7 @@ priv fn detour(m: Match, u: i32, tx: i64, ty: i64, target: i32, max: i64, avoid:
     for i in 0..n {
         let e = leg_end(m, u, wx[i], wy[i], tx, ty, target)
         let l = from[i] + span(wx[i], wy[i], e.0, e.1)
-        if l < len && leg_ok(m, u, wx[i], wy[i], e.0, e.1, target, avoid) {
+        if l < len && leg_ok(m, u, wx[i], wy[i], e.0, e.1, target, avoid, true) {
             len = l
             best = .Some(Route { legs: 2, pts: [wx[i], wy[i], e.0, e.1, 0, 0], len: l })
         }
@@ -412,10 +423,10 @@ priv fn detour(m: Match, u: i32, tx: i64, ty: i64, target: i32, max: i64, avoid:
             let y = cy + dir_x(k + 9) * ring / 1000
             let e = leg_end(m, u, x, y, tx, ty, target)
             let tail = span(x, y, e.0, e.1)
-            if span(sx, sy, x, y) + tail >= len || !leg_ok(m, u, x, y, e.0, e.1, target, avoid) { continue }
+            if span(sx, sy, x, y) + tail >= len || !leg_ok(m, u, x, y, e.0, e.1, target, avoid, true) { continue }
             for i in 0..n {
                 let l = from[i] + span(wx[i], wy[i], x, y) + tail
-                if l < len && leg_ok(m, u, wx[i], wy[i], x, y, -1, avoid) {
+                if l < len && leg_ok(m, u, wx[i], wy[i], x, y, -1, avoid, false) {
                     len = l
                     best = .Some(Route { legs: 3, pts: [wx[i], wy[i], x, y, e.0, e.1], len: l })
                 }
@@ -463,7 +474,7 @@ pub fn reach(m: Match, u: i32, op: i32, tx: i64, ty: i64) -> (i64, i64) {
     let sy = me.y.to_i64()
     if route(m, u, op, tx, ty, -1) is .Some(w) { return w.end() }
     let max = allowance(me.kind, op)
-    if !clear_path(m, u, sx, sy, tx, ty, -1) && detour(m, u, tx, ty, -1, max, me.prof().strider == 0) is .Some(w) {
+    if !clear_path(m, u, sx, sy, tx, ty, -1, true) && detour(m, u, tx, ty, -1, max, me.prof().strider == 0) is .Some(w) {
         // Walk the detour until the allowance runs out.
         let left = max - 4
         let ax = sx
@@ -487,8 +498,10 @@ pub fn reach(m: Match, u: i32, op: i32, tx: i64, ty: i64) -> (i64, i64) {
     let hi: i64 = 1025
     while hi - lo > 1 {
         let mid = (lo + hi) / 2
-        if can_move(m, u, op, lerp(sx, tx, mid), lerp(sy, ty, mid), -1) { lo = mid } else { hi = mid }
+        if can_walk(m, u, op, lerp(sx, tx, mid), lerp(sy, ty, mid), -1, m.rules == 0) { lo = mid } else { hi = mid }
     }
+    // Under the newer rule that may be on top of a friend: back up to where there is room to stop.
+    while lo > 0 && !can_move(m, u, op, lerp(sx, tx, lo), lerp(sy, ty, lo), -1) { lo = std.num.max(lo - 4, 0) }
     (lerp(sx, tx, lo), lerp(sy, ty, lo))
 }
 
@@ -644,7 +657,7 @@ priv fn end_melee(mut m: Match, mut log: Log, mut d: Dice, dealt: i32, taken: i3
         while k > 0 && clash.geo.dist2(x, y, lerp(x, fx, k), lerp(y, fy, k)) > 100 * 100 { k -= 8 }
         let bx = lerp(x, fx, k)
         let by = lerp(y, fy, k)
-        if clear_path(m, a, bx, by, bx, by, -1) {
+        if clear_path(m, a, bx, by, bx, by, -1, true) {
             m.units[a.to_u64()].x = bx.to_i32()
             m.units[a.to_u64()].y = by.to_i32()
             log.add(L_MOVE, a, bx.to_i32(), by.to_i32())

@@ -13,7 +13,7 @@ const k = (await WebAssembly.instantiate(bytes)).instance.exports;
 k.__wasm_call_ctors?.();
 const buf = n => { const p = k.blood_alloc(n * 4, 16) >>> 0; new Int32Array(k.memory.buffer, p, n).fill(0); return p; };
 const i32 = (p, n) => new Int32Array(k.memory.buffer, p, n);
-const M = buf(146), LOG = buf(1024), ODDS = buf(6), TMP = buf(19);
+const M = buf(147), LOG = buf(1024), ODDS = buf(6), TMP = buf(19);
 const seed = () => crypto.getRandomValues(new BigUint64Array(1))[0];
 const profiles = NAMES.map((_, i) => { k.gc_profile(i, TMP);
   const [models, tough, quality, defense, radius, range, shots, , , , , advance, rush] = i32(TMP, 19); return { models, tough, quality, defense, radius, range, shots, advance, rush }; });
@@ -25,9 +25,9 @@ const SIZES = ['Skirmish', 'Battle', 'War'].map((label, size) => {
   return { label, size, per: 4 + size * 2, board, marks: Array.from({ length: n }, (_, i) => ({ x: at[i * 2], y: at[i * 2 + 1] })), terrain };
 });
 function read() {
-  const a = i32(M, 146), { size, per, board, marks } = SIZES[a[17]], units = [];
+  const a = i32(M, 147), { size, per, board, marks } = SIZES[a[17]], units = [];
   for (let i = 0; i < per * 2; i++) {
-    const [kind, x, y, hp, placed, done, shaken, fatigued] = a.subarray(18 + i * 8, 26 + i * 8);
+    const [kind, x, y, hp, placed, done, shaken, fatigued] = a.subarray(19 + i * 8, 27 + i * 8);
     const p = profiles[kind];
     units.push({ i, side: i < per ? 0 : 1, kind, x, y, hp, placed, done, shaken, fatigued, p, r: p.radius, models: Math.ceil(hp / p.tough) });
   }
@@ -79,7 +79,7 @@ async function load(text, side) {
     side = net.side;
   }
   // Replay on the kernel first, noting who gave each order.
-  k.gc_start(M, g.size, g.a, g.b, BigInt(g.seed), LOG); m = read(); const by = [];
+  k.gc_start(M, g.size, g.rules, g.a, g.b, BigInt(g.seed), LOG); m = read(); const by = [];
   for (const [i, c] of g.log.entries()) {
     by.push(actor()); const u = c.op === OP_STRIKE ? m.defender : c.unit;
     if (k.gc_apply(M, c.op, u, c.x, c.y, c.target, c.aura, MatchCode.seedFor(g, g.log.slice(0, i + 1)), LOG)) { net = null; home(); return 'That code does not replay. Both players need the latest version of the game.'; }
@@ -89,7 +89,7 @@ async function load(text, side) {
   net = { ...g, side: side ?? (m.phase === OVER ? 1 - last : actor()), sent: own && MatchCode.encode(g) === own.code ? own.sent : -1 };
   // Show the opponent's latest orders with full animation; everything older is set up at once.
   let from = by.length; while (from > 0 && by[from - 1] !== net.side) from--;
-  k.gc_start(M, g.size, g.a, g.b, BigInt(g.seed), LOG); m = read();
+  k.gc_start(M, g.size, g.rules, g.a, g.b, BigInt(g.seed), LOG); m = read();
   const step = i => { const c = g.log[i], before = m, u = c.op === OP_STRIKE ? m.defender : c.unit; k.gc_apply(M, c.op, u, c.x, c.y, c.target, c.aura, MatchCode.seedFor(g, g.log.slice(0, i + 1)), LOG); m = read(); return context(c.op, u, c.target, before); };
   open(); busy = true; document.body.classList.add('busy');
   for (let i = 0; i < from; i++) step(i);
@@ -154,8 +154,8 @@ async function show(ctx) {
 }
 function begin(a, b, message) {
   const { size } = SIZES[+document.querySelector('[name=size]:checked').value];
-  net = message ? { size, a, b, seed: crypto.getRandomValues(new Uint32Array(1))[0], log: [], side: 0 } : null;
-  k.gc_start(M, size, a, b, net ? BigInt(net.seed) : seed(), LOG); m = read(); open(); save(); report({}); pickNext(); render();
+  net = message ? { size, rules: 1, a, b, seed: crypto.getRandomValues(new Uint32Array(1))[0], log: [], side: 0 } : null;
+  k.gc_start(M, size, 1, a, b, net ? BigInt(net.seed) : seed(), LOG); m = read(); open(); save(); report({}); pickNext(); render();
 }
 function home() { document.body.classList.add('title'); pose(); menu(); }
 function open() {
@@ -164,7 +164,7 @@ function open() {
 }
 // The title screen shows both armies drawn up for battle.
 function pose() {
-  k.gc_start(M, field.size, 0, 1, 1n, LOG); m = read(); const { per, board } = field, off = (board - 3600) / 2; const X = [1450, 1000, 1950, 2500, 1750, 1150, 2350, 2950], Y = [2350, 2500, 2480, 2500, 1100, 1250, 1180, 950];
+  k.gc_start(M, field.size, 1, 0, 1, 1n, LOG); m = read(); const { per, board } = field, off = (board - 3600) / 2; const X = [1450, 1000, 1950, 2500, 1750, 1150, 2350, 2950], Y = [2350, 2500, 2480, 2500, 1100, 1250, 1180, 950];
   view.clear(); m.units.filter(u => u.i % per < 4).forEach((u, i) => { u.x = X[i] + off; u.y = Y[i] + off; u.placed = 1; view.add(u, name(u.i)); }); view.zones(0, false); view.portrait(); view.orbit(true);
 }
 

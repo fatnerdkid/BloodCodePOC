@@ -5,7 +5,7 @@ priv fn new_log() -> Log { Log { len: 0, data: [0; 1023] } }
 /// A match in play with every unit parked out of the way along its own edge.
 priv fn parked(army0: i32, army1: i32) -> Match {
     let log = new_log()
-    let m = start(0, army0, army1, 1, mut log)
+    let m = start(0, 1, army0, army1, 1, mut log)
     for i: u64 in 0..8 {
         m.units[i].x = 300 + (i % 4).to_i32() * 900
         m.units[i].y = if i < 4 { 3400 } else { 200 }
@@ -86,6 +86,40 @@ test "a unit walks around a pillar and pays for the whole walk" {
     let log = new_log()
     assert apply(mut m, Cmd { op: OP_RUSH, unit: 0, x: 600, y: 1950 }, 1, mut log) == 0
     assert m.units[0].y == 1950 && has(log, L_STEP, -1)
+}
+
+test "a unit walks through friends, not enemies, and never stops on either" {
+    let m = parked(0, 1)
+    m.units[0].x = 1800
+    m.units[0].y = 3000
+    m.units[1].x = 1800
+    m.units[1].y = 2700
+    assert can_move(m, 0, OP_ADVANCE, 1800, 2420, -1) && !can_move(m, 0, OP_ADVANCE, 1800, 2600, -1)
+    // Aiming at the friend stops short of it; aiming past it goes past.
+    let p = reach(m, 0, OP_ADVANCE, 1800, 2600)
+    assert can_move(m, 0, OP_ADVANCE, p.0, p.1, -1)
+    assert reach(m, 0, OP_ADVANCE, 1800, 2300).1 < 2430
+    // A match begun under the old rule keeps it.
+    m.rules = 0
+    assert !can_move(m, 0, OP_ADVANCE, 1800, 2420, -1)
+    m.rules = 1
+    m.units[5].x = 1800
+    m.units[5].y = 2700
+    m.units[1].x = 300
+    assert !can_move(m, 0, OP_RUSH, 1800, 2200, -1)
+}
+
+test "a charge goes through a friend" {
+    let m = parked(0, 1)
+    m.units[0].x = 1800
+    m.units[0].y = 3000
+    m.units[1].x = 1800
+    m.units[1].y = 2700
+    m.units[7].x = 1800
+    m.units[7].y = 2180
+    let log = new_log()
+    assert apply(mut m, Cmd { op: OP_CHARGE, unit: 0, target: 7 }, 3, mut log) == 0
+    assert !has(log, L_STEP, -1)
 }
 
 test "a charge bends around a pillar" {
@@ -187,7 +221,7 @@ priv fn sound(m: Match) -> bool {
         if !u.alive() || u.placed == 0 { continue }
         let p = u.prof()
         if u.hp > p.models * p.tough { return false }
-        if !clear_path(m, i, u.x.to_i64(), u.y.to_i64(), u.x.to_i64(), u.y.to_i64(), -1) { return false }
+        if !clear_path(m, i, u.x.to_i64(), u.y.to_i64(), u.x.to_i64(), u.y.to_i64(), -1, true) { return false }
     }
     if m.phase == PLAY { return clash.turn.has_ready(turn_of(m), m.active) }
     if m.phase == STRIKE { return m.units[m.defender.to_u64()].alive() && m.units[m.attacker.to_u64()].alive() }
@@ -197,7 +231,7 @@ priv fn sound(m: Match) -> bool {
 /// Plays a whole match with arbitrary orders; true when it stays sound and ends.
 priv fn playout(mut t: std.Tape, size: i32) -> bool {
     let log = new_log()
-    let m = start(size, t.pick(2).to_i32(), t.pick(2).to_i32(), t.draw<u64>(), mut log)
+    let m = start(size, 1, t.pick(2).to_i32(), t.pick(2).to_i32(), t.draw<u64>(), mut log)
     for _ in 0..3000 {
         if m.phase == OVER { return true }
         let before = m
@@ -252,7 +286,7 @@ test "every board is fair: turned half a circle it is the same board" {
 
 test "a big battle has one hero a side" {
     let log = new_log()
-    let m = start(2, 0, 1, 1, mut log)
+    let m = start(2, 1, 0, 1, 1, mut log)
     let heroes: i32 = 0
     for i: u64 in 0..16 { if m.units[i].kind % 4 == 0 { heroes += 1 } }
     assert m.count() == 16 && heroes == 2 && m.side_of(7) == 0 && m.side_of(8) == 1
